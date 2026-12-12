@@ -1,0 +1,13 @@
+# environnement et téléchargements
+.venv/
+cache/
+assets/
+__pycache__/
+# données personnelles : tes routes et tes captures
+details/
+sorties/
+speciales/
+*.log
+*.png
+*.jpg
+!web/*.png

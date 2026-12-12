@@ -1,0 +1,360 @@
+"""MaRoute : transforme une vraie route de France en spéciale pour Assetto Corsa.
+
+Interface : double-clic sur MaRoute.bat
+Ligne de commande : python maroute.py "Nom" "lat,lon" "lat,lon" [...]
+                    python maroute.py "Nom"            (régénère une piste existante)
+"""
+import json
+import math
+import os
+import pathlib
+import re
+import shutil
+import sys
+import unicodedata
+
+import numpy as np
+from PIL import Image, ImageDraw
+from scipy.ndimage import binary_dilation, gaussian_filter1d, grey_closing
+from scipy.spatial import Delaunay, cKDTree
+
+import decor
+import donnees
+import kn5
+import replay
+import textures as tex
+from geometrie import normales_sommets, vers_le_haut
+
+ICI = pathlib.Path(__file__).parent
+def trouver_assetto():
+    """Dossier d'Assetto Corsa : variable MAROUTE_AC, sinon les bibliothèques Steam."""
+    if os.environ.get("MAROUTE_AC"):
+        return pathlib.Path(os.environ["MAROUTE_AC"])
+    steam = pathlib.Path(r"C:\Program Files (x86)\Steam")
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as cle:
+            steam = pathlib.Path(winreg.QueryValueEx(cle, "SteamPath")[0])
+    except (ImportError, OSError):
+        pass
+    bibliotheques = [steam]
+    liste = steam / "steamapps" / "libraryfolders.vdf"
+    if liste.exists():
+        texte = liste.read_text(encoding="utf-8", errors="replace")
+        bibliotheques += [pathlib.Path(p.replace("\\\\", "\\")) for p in re.findall(r'"path"\s+"([^"]+)"', texte)]
+    for b in bibliotheques:
+        if (b / "steamapps" / "common" / "assettocorsa" / "content").is_dir():
+            return b / "steamapps" / "common" / "assettocorsa"
+    return steam / "steamapps" / "common" / "assettocorsa"
+
+
+AC = trouver_assetto()
+MARGE = 160          # mètres de paysage autour de la route
+ELAN, FREINAGE = 30, 60  # route ajoutée avant le départ et après l'arrivée
+LONGUEUR_MAX = 20000
+
+
+def identifiant(nom):
+    simple = unicodedata.normalize("NFKD", nom).encode("ascii", "ignore").decode().lower()
+    return "maroute_" + (re.sub(r"[^a-z0-9]+", "_", simple).strip("_")[:40] or "piste")
+
+
+def lire_fiche(ident):
+    f = ICI / "details" / f"{ident}.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+
+
+def ecrire_fiche(ident, fiche):
+    (ICI / "details").mkdir(exist_ok=True)
+    (ICI / "details" / f"{ident}.json").write_text(json.dumps(fiche, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def resample(p, pas):
+    s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
+    t = np.linspace(0, s[-1], int(s[-1] / pas) + 1)
+    return np.c_[np.interp(t, s, p[:, 0]), np.interp(t, s, p[:, 1])], t
+
+
+class Scene:
+    def __init__(self):
+        self.textures, self.materials, self.meshes, self.compte = {}, [], [], {}
+
+    def materiau(self, nom, image, shader="ksPerPixel", tested=0, ambient=0.42, diffuse=0.32):
+        self.textures[nom + ".png"] = image
+        self.materials.append(dict(name=nom, shader=shader, tested=tested, texture=nom + ".png", props=dict(
+            ksAmbient=ambient, ksDiffuse=diffuse, ksSpecular=0.02, ksSpecularEXP=10, ksEmissive=0,
+            ksAlphaRef=0.5 if tested else 0)))
+        return len(self.materials) - 1
+
+    def maillage(self, prefixe, pos, uv, tri, mat, normales=None):
+        """Découpe en blocs de moins de 65 536 sommets."""
+        pos, uv, tri = np.asarray(pos, float), np.asarray(uv, float), np.asarray(tri, int)
+        if not len(tri):
+            return
+        n = normales_sommets(pos, tri) if normales is None else normales
+        for debut in range(0, len(tri), 21000):
+            bloc = tri[debut:debut + 21000]
+            ids, local = np.unique(bloc, return_inverse=True)
+            v = np.zeros(len(ids), kn5.VERTEX)
+            v["p"], v["n"], v["uv"], v["t"] = pos[ids], n[ids], uv[ids], (1, 0, 0)
+            i = self.compte[prefixe] = self.compte.get(prefixe, 0) + 1
+            self.meshes.append((f"{prefixe}_{i}", v, local.reshape(-1), mat))
+
+
+def axe_brut(trace):
+    """Points Lambert-93 de la route choisie, et noms des rues."""
+    points = [tuple(p) for p in trace["points"]]
+    if len(points) < 2:
+        raise RuntimeError("Il faut au moins un départ et une arrivée.")
+    latlon, rues = (points, []) if trace.get("exact") else donnees.route(points)
+    E, N = donnees.lambert93(*np.array(latlon).T)
+    p = np.c_[E, N]
+    return p[np.r_[True, np.linalg.norm(np.diff(p, axis=0), axis=1) > 0.05]], rues
+
+
+def generer(ident, dire=print):
+    """Construit la piste décrite par details/<ident>.json et l'installe dans Assetto Corsa."""
+    details = lire_fiche(ident)
+    trace = details["trace"]
+    nom = trace["nom"]
+    largeur = float(details.get("largeur", 5.0))
+    demi = largeur / 2
+    if not (AC / "content" / "tracks").is_dir():
+        raise RuntimeError(f"Assetto Corsa introuvable dans {AC}")
+
+    dire("1/6 itinéraire")
+    p, rues = axe_brut(trace)
+    if np.linalg.norm(np.diff(p, axis=0), axis=1).sum() > LONGUEUR_MAX:
+        raise RuntimeError(f"Route trop longue : {LONGUEUR_MAX / 1000:.0f} km au maximum.")
+
+    def bout(a, b, d):  # prolongements droits pour l'élan et le freinage
+        u = (a - b) / np.linalg.norm(a - b)
+        return a + u * d
+
+    loin = lambda ref, pts: next((q for q in pts if np.linalg.norm(q - ref) > 12), pts[-1])
+    p = np.vstack([bout(p[0], loin(p[0], p), ELAN), p, bout(p[-1], loin(p[-1], p[::-1]), FREINAGE)])
+    centre, _ = resample(p, 1.0)
+    lisse = gaussian_filter1d(centre, 3.0, axis=0, mode="nearest")
+    centre, s = resample(lisse, 1.0)
+    longueur = s[-1] - ELAN - FREINAGE
+    distance = s - ELAN  # mètres depuis la ligne de départ
+    arbre_route = cKDTree(centre)
+
+    dire("2/6 relief LiDAR HD (IGN)")
+    box = np.r_[np.floor(centre.min(0) - MARGE), np.ceil(centre.max(0) + MARGE)]
+    compacte = np.prod(box[2:] - box[:2]) < 2.5e6
+    marge_paysage = 1e9 if compacte else MARGE
+    mnt = donnees.Grille("MNT", box, None if compacte else centre, MARGE + 30)
+    mns = donnees.Grille("MNS", box, None if compacte else centre, MARGE + 30)
+    ox, on = np.round((box[:2] + box[2:]) / 2)
+    alt0 = float(np.floor(mnt.z.min()))
+
+    def monde(x, n, h):
+        """x = est, y = altitude, z = sud."""
+        return np.c_[x - ox, h - alt0, on - n]
+
+    altitude = mnt(centre[:, 0], centre[:, 1])
+    # ponts : le relief laser efface le tablier, la route plongerait dans le ravin
+    vide = grey_closing(altitude, 41, mode="nearest") - altitude > 1.5
+    if vide.any():
+        vide = binary_dilation(vide, iterations=4)
+        altitude = np.interp(s, s[~vide], altitude[~vide])
+    profil = gaussian_filter1d(altitude, 5.0, mode="nearest")
+    bosses = details.get("ralentisseurs", [])
+    for r in bosses:
+        x = np.clip((distance - r) / 2.0, -1, 1)
+        profil = profil + 0.07 * np.cos(x * math.pi / 2) ** 2
+
+    def sol(q):
+        """Altitude du terrain, raccordée à la route sur quelques mètres."""
+        d, i = arbre_route.query(q)
+        t = np.clip((d - demi - 0.6) / 4.0, 0, 1)
+        t = t * t * (3 - 2 * t)
+        return (1 - t) * (profil[i] - 0.03 * np.clip((d - demi) / 0.6, 0, 1)) + t * mnt(q[:, 0], q[:, 1])
+
+    dire("3/6 route et terrain")
+    scene = Scene()
+    d = np.gradient(centre, axis=0)
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    droite = np.c_[d[:, 1], -d[:, 0]]
+    bords = [centre - droite * demi, centre, centre + droite * demi]
+    pos = np.vstack([monde(b[:, 0], b[:, 1], profil + (0.02 if k == 1 else 0)) for k, b in enumerate(bords)])
+    m = len(centre)
+    uv = np.vstack([np.c_[np.full(m, u), s / 8] for u in (0, 0.5, 1)])
+    rives = details.get("rives_blanches", False)
+    neuf = details.get("asphalte_neuf_depuis", 1e9)
+    terres = details.get("terre", [])
+    groupes = {}
+    # tour de rond-point ou boucle : on ne pose pas deux fois la chaussée au même endroit
+    deja = [any(i - j > 40 for j in voisins) for i, voisins in enumerate(arbre_route.query_ball_point(centre, 1.6))]
+    for i in range(m - 1):
+        if deja[i] and deja[i + 1]:
+            continue
+        x = (distance[i] + distance[i + 1]) / 2
+        sorte = "neuf" if x > neuf else "asphalte"
+        if any(t["de"] <= x <= t["a"] for t in terres):
+            sorte = "terre"
+        for r in bosses:
+            if abs(x - r) < 2:
+                sorte = f"bosse_{r}"
+        for k in (0, 1):
+            p0, p1 = k * m + i, (k + 1) * m + i
+            groupes.setdefault(sorte, []).extend([(p0, p1, p0 + 1), (p1, p1 + 1, p0 + 1)])
+    for sorte, tri in groupes.items():
+        coords = uv
+        if sorte.startswith("bosse"):
+            debut = float(sorte.split("_")[1]) - 2
+            coords = np.c_[uv[:, 0], np.tile((distance - debut) / 4, 3)]
+        if sorte == "terre":
+            image = tex.terre()
+        else:
+            image = tex.asphalte(rives, neuf=sorte == "neuf", ralentisseur=sorte.startswith("bosse"))
+        scene.maillage("1DIRT" if sorte == "terre" else "1ROAD", pos, coords,
+                       vers_le_haut(pos, np.array(tri)), scene.materiau(sorte, image))
+
+    # points du terrain : serrés près de la route, espacés au loin
+    lots = [q[arbre_route.query(q)[0] > demi - 0.1] for q in (bords[0], bords[2])]
+    lots += [q[arbre_route.query(q)[0] > demi + 0.5]
+             for q in (centre - droite * (demi + 0.8), centre + droite * (demi + 0.8))]
+    for pas, dmin, dmax in ((2, demi + 1.8, 20), (5, 20, 60), (12, 60, marge_paysage)):
+        gx, gn = np.meshgrid(np.arange(box[0], box[2] + pas, pas), np.arange(box[1], box[3] + pas, pas))
+        q = np.c_[np.minimum(gx.ravel(), box[2]), np.minimum(gn.ravel(), box[3])]
+        dist = arbre_route.query(q, distance_upper_bound=dmax)[0]
+        lots.append(q[(dist >= dmin) & (dist < dmax)])
+    q = np.unique(np.round(np.vstack(lots), 3), axis=0)
+    tri = Delaunay(q).simplices.copy()
+    cotes = np.linalg.norm(q[tri] - q[np.roll(tri, 1, axis=1)], axis=2).max(1)
+    tri = tri[(arbre_route.query(q[tri].mean(1))[0] > demi - 0.05) & (cotes < 40)]
+    hq = sol(q)
+    bord = arbre_route.query(q)[0] < demi + 0.05
+    hq[bord] = profil[arbre_route.query(q[bord])[1]]
+
+    milieu = q[tri].mean(1)
+    pos = monde(q[:, 0], q[:, 1], hq)
+    normales = normales_sommets(pos, vers_le_haut(pos, tri))
+    # bas-côtés : la photo vue de près est floue, on y met de l'herbe
+    pres = arbre_route.query(milieu)[0] < demi + 6
+    bois = pres & (mns(milieu[:, 0], milieu[:, 1]) - mnt(milieu[:, 0], milieu[:, 1]) > 3)
+    uvsol = (q - box[:2]) / 4
+    scene.maillage("1GRASS", pos, uvsol, tri[pres & ~bois], scene.materiau("herbe", tex.herbe(), ambient=0.45,
+                                                                          diffuse=0.25), normales)
+    scene.maillage("1GRASS", pos, uvsol, tri[bois], scene.materiau("sous_bois", tex.sous_bois(), diffuse=0.25),
+                   normales)
+    # au loin : la photo aérienne, en dalles de 256 m
+    case = ((milieu - box[:2]) // 256).astype(int)
+    dalles = np.unique(case[~pres], axis=0)
+    definition = 1280 if len(dalles) <= 40 else 768
+    for i, j in dalles:
+        coin = (box[0] + i * 256, box[1] + j * 256, box[0] + (i + 1) * 256, box[1] + (j + 1) * 256)
+        mat = scene.materiau(f"sol_{i}_{j}", tex.png(donnees.photo(coin, definition, definition)),
+                             ambient=0.45, diffuse=0.25)
+        uv = np.c_[(q[:, 0] - coin[0]) / 256, (coin[3] - q[:, 1]) / 256]
+        t = tri[(case[:, 0] == i) & (case[:, 1] == j) & ~pres]
+        scene.maillage("1GRASS", pos, np.clip(uv, 0.001, 0.999), t, mat, normales)
+
+    dire("4/6 maisons (OpenStreetMap)")
+    latc, lonc = donnees.lambert93_inverse(centre[:, 0], centre[:, 1])
+    mlat, mlon = MARGE / 111000, MARGE / 78000
+    bats = donnees.batiments(latc.min() - mlat, lonc.min() - mlon, latc.max() + mlat, lonc.max() + mlon)
+    alerte = ""
+    if bats is None:
+        bats, alerte = [], " ATTENTION : OpenStreetMap ne répond pas, piste sans maisons. Régénère plus tard."
+    proches = []
+    for b in bats:
+        x, n = donnees.lambert93(*np.array(b).T)
+        if arbre_route.query(np.c_[x, n])[0].min() < marge_paysage - 20:
+            proches.append(b)
+    empreintes = decor.maisons(scene, monde, proches, box, arbre_route, demi, mnt, mns)
+    decor.murets(scene, monde, details.get("murs", []), centre, distance, demi, arbre_route, sol)
+    decor.chicanes(scene, monde, details.get("chicanes", []), centre, distance, demi, sol)
+
+    dire("5/6 végétation (hauteurs mesurées au LiDAR)")
+    decor.vegetation(scene, monde, box, arbre_route, demi, mnt, mns, sol, empreintes, centre,
+                     distance, details.get("sans_arbres", []), marge_paysage)
+
+    dire("6/6 écriture de la piste")
+
+    def repere(nom_, a_s, cote=0.0, hauteur=0.0):
+        i = int(np.clip(np.searchsorted(s, a_s), 0, m - 1))
+        av = np.array([d[i, 0], 0, -d[i, 1]])
+        haut = np.array([0, 1.0, 0])
+        mat = np.eye(4)
+        mat[0, :3], mat[1, :3], mat[2, :3] = np.cross(haut, av), haut, av
+        xy = centre[i] + droite[i] * cote
+        mat[3, :3] = monde(xy[0], xy[1], profil[i] + hauteur)[0]
+        return nom_, mat
+
+    fin = s[-1] - FREINAGE
+    reperes = [repere("AC_START_0", ELAN - 8, hauteur=0.6), repere("AC_PIT_0", ELAN - 8, hauteur=0.6),
+               repere("AC_HOTLAP_START_0", ELAN - 18, hauteur=0.6)]
+    for nom_, a_s in (("AC_AB_START", ELAN), ("AC_AB_FINISH", fin)):
+        reperes += [repere(nom_ + "_L", a_s, -demi - 0.5, 0.2), repere(nom_ + "_R", a_s, demi + 0.5, 0.2)]
+
+    piste = AC / "content" / "tracks" / ident
+    try:
+        if piste.exists():
+            shutil.rmtree(piste)
+    except PermissionError:
+        raise RuntimeError("Impossible de remplacer la piste : ferme Assetto Corsa puis recommence.")
+    for dossier in ("data", "ui", "ai"):
+        (piste / dossier).mkdir(parents=True)
+    kn5.write(piste / f"{ident}.kn5", scene.textures, scene.materials, scene.meshes, reperes)
+
+    surfaces = (AC / "system" / "data" / "surfaces.ini").read_text().split("[SURFACE_2]")[0]
+    surfaces += ("[SURFACE_2]\nKEY=DIRT\nFRICTION=0.74\nDAMPING=0\nWAV=sand.wav\nWAV_PITCH=0\nFF_EFFECT=NULL\n"
+                 "DIRT_ADDITIVE=0.4\nIS_VALID_TRACK=1\nBLACK_FLAG_TIME=0\nSIN_HEIGHT=0.012\nSIN_LENGTH=0.5\n"
+                 "IS_PITLANE=0\nVIBRATION_GAIN=0.3\nVIBRATION_LENGTH=0.6\n")
+    (piste / "data" / "surfaces.ini").write_text(surfaces)
+
+    ligne = monde(centre[:, 0], centre[:, 1], profil + 0.05)
+    replay.ligne_ideale(piste / "ai" / "fast_lane.ai", ligne, demi)
+    replay.cameras(piste / "data" / "cameras.ini", ligne, demi)
+
+    xz = ligne[:, [0, 2]]
+    mini, taille = xz.min(0), np.ptp(xz, axis=0)
+    marge, ech = 20, max(taille) / 800
+    W, H = (int(v / ech) + 2 * marge for v in taille)
+    carte = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(carte).line([tuple(v) for v in (xz - mini) / ech + marge], fill=(255, 255, 255, 255), width=7)
+    carte.save(piste / "map.png")
+    carte.save(piste / "ui" / "outline.png")
+    (piste / "data" / "map.ini").write_text(
+        f"[PARAMETERS]\nWIDTH={W}\nHEIGHT={H}\nMARGIN={marge}\nSCALE_FACTOR={ech:.4f}\n"
+        f"X_OFFSET={-mini[0] + marge * ech:.2f}\nZ_OFFSET={-mini[1] + marge * ech:.2f}\nDRAWING_SIZE=10\n")
+
+    vignette = Image.new("RGB", (355, 200), (24, 28, 24))
+    k = min(335 / taille[0], 180 / taille[1])
+    pts = (xz - mini - taille / 2) * k + (177, 100)
+    ImageDraw.Draw(vignette).line([tuple(v) for v in pts], fill=(255, 122, 40), width=4, joint="curve")
+    vignette.save(piste / "ui" / "preview.png")
+
+    (piste / "ui" / "ui_track.json").write_text(json.dumps({
+        "name": nom, "description": "Générée avec MaRoute : " + ", ".join(rues)
+        + ". Données IGN (Licence Ouverte), © contributeurs OpenStreetMap.",
+        "tags": ["rally", "A2B", "France"], "country": "France", "length": str(int(longueur)),
+        "width": str(largeur), "pitboxes": "1", "run": "point-to-point", "author": "MaRoute", "version": "0.2",
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    pente = np.abs(np.gradient(profil, s))
+    garde = (distance >= 0) & (s <= fin)
+    bilan = {"longueur": round(float(longueur)), "bas": round(float(profil[garde].min())),
+             "haut": round(float(profil[garde].max())), "pente": round(float(100 * pente[garde].max()))}
+    (ICI / "sorties").mkdir(exist_ok=True)
+    axe = [[round(float(a), 6), round(float(o), 6), round(float(x), 1)]
+           for a, o, x in zip(latc[garde][::2], lonc[garde][::2], distance[garde][::2])]
+    (ICI / "sorties" / f"{ident}.json").write_text(json.dumps({**bilan, "axe": axe}), encoding="utf-8")
+    dire(f"Piste installée : {nom}. {bilan['longueur']} m, altitude {bilan['bas']} à {bilan['haut']} m, "
+         f"pente max {bilan['pente']} %." + alerte)
+    return bilan
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    ident = identifiant(sys.argv[1])
+    if len(sys.argv) > 2:
+        fiche = lire_fiche(ident)
+        fiche["trace"] = {"nom": sys.argv[1], "exact": False,
+                          "points": [[float(v) for v in a.split(",")] for a in sys.argv[2:]]}
+        ecrire_fiche(ident, fiche)
+    generer(ident)
