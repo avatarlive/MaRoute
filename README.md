@@ -2,7 +2,7 @@
 
 **Transforme une vraie route de France en spéciale pour Assetto Corsa.** Gratuit, sans compte, sans limite de crédits : tout se fabrique sur ton PC à partir de données ouvertes.
 
-Tu cliques un départ et une arrivée sur une carte, ou tu colles la capture d'écran d'une spéciale de rallye, et la piste est installée dans le jeu.
+Tu cliques un départ et une arrivée sur une carte, et la piste est installée dans le jeu.
 
 ## Ce que ça fait
 
@@ -10,7 +10,6 @@ Tu cliques un départ et une arrivée sur une carte, ou tu colles la capture d'�
 - **Photo aérienne** au loin, asphalte, herbe et sous-bois texturés de près.
 - **Arbres, broussailles et maisons** placés d'après les hauteurs mesurées et les bâtiments d'OpenStreetMap.
 - **Chronométrage point à point**, caméras de replay, carte du circuit.
-- **Capture d'écran → tracé** : MaRoute lit les noms de lieux sur l'image, la superpose aux routes et suit la ligne tout seul.
 - **Import GPX et KML**.
 - **Éditeur** : murets, ralentisseurs, chicanes, portions en terre, zones sans arbres, largeur, lignes blanches.
 
@@ -18,7 +17,7 @@ Tu cliques un départ et une arrivée sur une carte, ou tu colles la capture d'�
 
 | | |
 |---|---|
-| Windows 10 ou 11 | la lecture des captures utilise la reconnaissance de texte de Windows (en français) |
+| Windows 10 ou 11 | |
 | [Assetto Corsa](https://store.steampowered.com/app/244210/) | version Steam |
 | [Python 3.12 ou plus](https://www.python.org/downloads/) | coche « Add Python to PATH » à l'installation |
 | [Blender](https://www.blender.org/download/) | sert une seule fois, à préparer les arbres |
@@ -39,17 +38,6 @@ La première fois, il installe les bibliothèques et télécharge les textures e
 2. Les points se déplacent à la souris ; clique dessus pour les retirer.
 3. Donne un nom, règle la largeur, puis **Générer la piste**.
 
-### Avec la capture d'une spéciale
-
-1. Capture la carte de la spéciale (**Windows + Maj + S**).
-2. Dans MaRoute, fais **Ctrl+V**.
-3. Vérifie le tracé orange, puis ajuste si besoin : glisser, ajouter ou retirer des points, inverser le sens, poser des chicanes.
-4. **Générer la piste**.
-
-Pour une bonne lecture : au moins 3 ou 4 noms de villages ou hameaux lisibles, la spéciale en entier, le nord en haut, et une ligne de couleur vive autre que l'orange ou le jaune (réservés aux grandes routes). Si les noms ne suffisent pas, MaRoute te demande de montrer deux points.
-
-Les boucles et les tours de rond-point ne sont pas toujours reconnus : ajoute alors des points à la fin du tracé.
-
 ### Avec un fichier GPX ou KML
 
 Glisse le fichier sur la page. S'il contient plusieurs tracés, tu choisis dans la liste.
@@ -69,7 +57,7 @@ Si le jeu ou Blender ne sont pas trouvés, indique leur emplacement avec les var
 
 ## Comment ça marche
 
-1. **Itinéraire** : OSRM sur les données OpenStreetMap, ou BD TOPO de l'IGN pour les captures.
+1. **Itinéraire** : OSRM sur les données OpenStreetMap.
 2. **Relief** : modèles numériques de terrain et de surface LiDAR HD de l'IGN. Leur différence donne la hauteur de la végétation et des toits.
 3. **Route** : lissée, posée sur le terrain ; les ponts, effacés par le relief laser, sont comblés.
 4. **Décor** : maisons, arbres, broussailles, herbe.
@@ -82,7 +70,6 @@ Si le jeu ou Blender ne sont pas trouvés, indique leur emplacement avec les var
 | `donnees.py` | téléchargements (IGN, OpenStreetMap, OSRM) |
 | `decor.py`, `textures.py` | maisons, végétation, textures |
 | `kn5.py`, `replay.py` | formats d'Assetto Corsa |
-| `tracer_image.py`, `lecture.py` | lecture des captures de carte |
 | `assets.py`, `rendu_plante.py` | préparation des textures et des arbres |
 | `apercu_blender.py` | rendu de contrôle d'une piste |
 
@@ -104,7 +91,7 @@ Tes pistes et réglages sont rangés dans `details/` et `sorties/`, sur ton PC u
 - Textures et modèles : [Poly Haven](https://polyhaven.com/), CC0.
 - Carte interactive : [Leaflet](https://leafletjs.com/), licence BSD (`web/LICENSE-leaflet.txt`).
 
-Les captures de carte restent sur ton PC. Respecte les conditions d'utilisation des sites d'où elles viennent. Les pistes contiennent des données IGN et OpenStreetMap : si tu en partages une, garde les crédits.
+Les pistes contiennent des données IGN et OpenStreetMap : si tu en partages une, garde les crédits.
 
 Les routes reproduites sont de vraies routes ouvertes à la circulation : ce projet est fait pour le simulateur, pas pour aller les rouler vite.
 

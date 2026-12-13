@@ -1,6 +1,4 @@
 """Interface de MaRoute : un petit serveur local, accessible depuis ce PC seulement."""
-import base64
-import io
 import json
 import math
 import re
@@ -12,12 +10,10 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
-from PIL import Image
 
 import assets
 import donnees
 import maroute
-import tracer_image
 
 PORT = 8765
 ICI = maroute.ICI
@@ -27,7 +23,6 @@ STATIQUE = {"/": ("index.html", "text/html; charset=utf-8"),
 ID_VALIDE = re.compile(r"maroute_[a-z0-9_]{1,60}")
 travail = {"en_cours": False, "lignes": [], "erreur": None, "id": None}
 verrou = threading.Lock()
-session, suivi = {}, []  # carte en cours d'ajustement, progression de la lecture
 
 
 def nombre(v, mini, maxi):
@@ -97,6 +92,10 @@ def pistes():
     return out
 
 
+class Serveur(ThreadingHTTPServer):
+    request_queue_size = 64  # la valeur par défaut (5) coupait parfois le chargement de la page
+
+
 class Gestion(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -109,7 +108,9 @@ class Gestion(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(corps)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(corps)
+        # par morceaux : un gros envoi d'un seul bloc restait parfois bloqué (antivirus filtrant le trafic local)
+        for i in range(0, len(corps), 16384):
+            self.wfile.write(corps[i:i + 16384])
 
     def local(self):
         # refuse les requêtes venues d'un autre nom de domaine (protection contre le « DNS rebinding »)
@@ -124,8 +125,6 @@ class Gestion(BaseHTTPRequestHandler):
             return self.repondre(200, (ICI / "web" / nom).read_bytes(), genre)
         if url.path == "/api/pistes":
             return self.repondre(200, pistes())
-        if url.path == "/api/lecture":
-            return self.repondre(200, suivi)
         if url.path == "/api/etat":
             return self.repondre(200, travail)
         if url.path == "/api/piste":
@@ -143,31 +142,9 @@ class Gestion(BaseHTTPRequestHandler):
             return self.repondre(403, {"erreur": "interdit"})
         try:
             taille = int(self.headers.get("Content-Length", 0))
-            if not 0 < taille < (15_000_000 if self.path == "/api/image" else 2_000_000):
+            if not 0 < taille < 2_000_000:
                 raise ValueError("demande trop grosse")
             o = json.loads(self.rfile.read(taille))
-            if self.path == "/api/capture":
-                image = Image.open(io.BytesIO(base64.b64decode(o["image"])))
-                if image.width * image.height > 20_000_000:
-                    raise ValueError("image trop grande")
-                reperes = None
-                if o.get("reperes"):
-                    reperes = [(nombre(p[0], 0, image.width), nombre(p[1], 0, image.height),
-                                nombre(p[2], 41, 52), nombre(p[3], -6, 10)) for p in o["reperes"][:2]]
-                suivi.clear()
-                try:
-                    r, reseau, _ = tracer_image.analyser(image, reperes, suivi.append)
-                except tracer_image.CalageImpossible as e:
-                    return self.repondre(200, {"calage": True, "message": str(e)})
-                session["reseau"] = reseau
-                return self.repondre(200, r)
-            if self.path == "/api/ajuster":
-                reseau = session.get("reseau")
-                if reseau is None:
-                    raise ValueError("colle à nouveau ta capture")
-                pts = points_valides(o["points"])
-                jalons = tracer_image.mercator(*np.array(pts).T)
-                return self.repondre(200, reseau.resultat(reseau.relier(jalons), jalons))
             if self.path == "/api/trace":
                 pts, rues = donnees.route(points_valides(o["points"]))
                 E, N = donnees.lambert93(*np.array(pts).T)
@@ -217,7 +194,7 @@ class Gestion(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     adresse = f"http://127.0.0.1:{PORT}/"
     try:
-        serveur = ThreadingHTTPServer(("127.0.0.1", PORT), Gestion)
+        serveur = Serveur(("127.0.0.1", PORT), Gestion)
     except OSError:
         webbrowser.open(adresse)
         raise SystemExit("MaRoute est déjà ouvert.")
