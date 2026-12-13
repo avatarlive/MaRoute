@@ -4,11 +4,14 @@
 
 Tu cliques un départ et une arrivée sur une carte, et la piste est installée dans le jeu.
 
+**📖 Première fois ? Suis le [tutoriel pas à pas](TUTORIEL.md).**
+
 ## Ce que ça fait
 
 - **Vrai relief** mesuré au laser (IGN LiDAR HD), pentes et dévers compris.
 - **Photo aérienne** au loin, asphalte, herbe et sous-bois texturés de près.
 - **Arbres, broussailles et maisons** placés d'après les hauteurs mesurées et les bâtiments de l'IGN.
+- **Départ et arrivée bien visibles** : ligne en damier, arche et repères sur la mini-carte.
 - **Chronométrage point à point**, caméras de replay, carte du circuit.
 - **Import GPX et KML**.
 - **Éditeur** : murets, ralentisseurs, chicanes, portions en terre, zones sans arbres, largeur, lignes blanches.

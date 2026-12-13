@@ -173,6 +173,56 @@ def chicanes(scene, monde, liste, centre, distance, demi, profil):
                    scene.materiau("paille", tex.paille(), ambient=0.5, diffuse=0.3))
 
 
+def portiques(scene, monde, centre, s, profil, demi, depart, arrivee):
+    """Ligne en damier et arche au départ et à l'arrivée. depart, arrivee : abscisses le long de l'axe."""
+    d = np.gradient(centre, axis=0)
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    droite = np.c_[d[:, 1], -d[:, 0]]
+    damier = scene.materiau("damier", tex.damier(), ambient=0.5, diffuse=0.25, emissif=0.1)
+    poteau = scene.materiau("poteau", tex.damier(), ambient=0.5, diffuse=0.25)
+    large = demi + 0.7
+
+    def panneau(prefixe, coins, uv, mat):
+        a = np.array(coins, float)
+        scene.maillage(prefixe, monde(a[:, 0], a[:, 1], a[:, 2]), uv, [(0, 1, 2), (0, 2, 3), (0, 2, 1), (0, 3, 2)],
+                       mat, np.tile(np.array([0, 1, 0], "f4"), (4, 1)))
+
+    for texte, couleur, a_s in (("DÉPART", (22, 140, 60), depart), ("ARRIVÉE", (200, 35, 35), arrivee)):
+        i = int(np.clip(np.searchsorted(s, a_s), 0, len(centre) - 1))
+        c, u, v, z = centre[i], d[i], droite[i], profil[i]
+        # ligne au sol : suit le bombé et la pente de la chaussée
+        pos, uvs, tri = [], [], []
+        for k, long in enumerate((-0.8, 0.0, 0.8)):
+            h = float(np.interp(s[i] + long, s, profil))
+            for j, lat in enumerate((-demi, 0.0, demi)):
+                q = c + u * long + v * lat
+                pos.append((q[0], q[1], h + (0.06 if j == 1 else 0.04)))
+                uvs.append((j / 2, k / 2))
+        for k in (0, 1):
+            for j in (0, 1):
+                n = k * 3 + j
+                tri += [(n, n + 3, n + 1), (n + 1, n + 3, n + 4)]
+        a = np.array(pos)
+        p = monde(a[:, 0], a[:, 1], a[:, 2])
+        scene.maillage("LIGNE", p, uvs, vers_le_haut(p, np.array(tri)), damier,
+                       np.tile(np.array([0, 1, 0], "f4"), (len(a), 1)))
+        # poteaux
+        for cote in (-1, 1):
+            m = c + v * cote * large
+            carre = [m + u * a + v * b for a, b in ((-0.12, -0.12), (0.12, -0.12), (0.12, 0.12), (-0.12, 0.12))]
+            for k in range(4):
+                p0, p1 = carre[k], carre[(k + 1) % 4]
+                panneau("1WALL", [(*p0, z - 0.4), (*p1, z - 0.4), (*p1, z + 5.4), (*p0, z + 5.4)],
+                        [(0, 4), (0.12, 4), (0.12, 0), (0, 0)], poteau)
+        # banderole : une face par sens, pour que le texte se lise toujours à l'endroit
+        mat = scene.materiau(f"banderole_{couleur[0]}", tex.banderole(texte, couleur), ambient=0.55,
+                             diffuse=0.2, emissif=0.15)
+        for sens in (1, -1):
+            g, dr = c - v * sens * large - u * sens * 0.14, c + v * sens * large - u * sens * 0.14
+            panneau("ARCHE", [(*g, z + 4.4), (*dr, z + 4.4), (*dr, z + 5.4), (*g, z + 5.4)],
+                    [(0, 1), (1, 1), (1, 0), (0, 0)], mat)
+
+
 def panneaux(scene, monde, prefixe, pts, mats):
     """pts : (est, nord, altitude, largeur, hauteur, sorte). Deux plans croisés par plante."""
     if not len(pts):

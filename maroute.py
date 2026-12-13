@@ -286,6 +286,7 @@ def generer(ident, dire=print):
     decor.murets(scene, monde, details.get("murs", []), centre, distance, demi, arbre_route, sol, couvert)
     decor.chicanes(scene, monde, details.get("chicanes", []), centre, distance, demi, profil)
     ouvrages.construire(scene, monde, couvert, centre, profil, demi)
+    decor.portiques(scene, monde, centre, s, profil, demi, ELAN, s[-1] - FREINAGE)
 
     dire("5/6 végétation (hauteurs mesurées au LiDAR)")
     decor.vegetation(scene, monde, box, arbre_route, demi, mnt, mns, sol, empreintes, centre,
@@ -338,6 +339,14 @@ def generer(ident, dire=print):
     W, H = (int(v / ech) + 2 * marge for v in taille)
     carte = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     ImageDraw.Draw(carte).line([tuple(v) for v in (xz - mini) / ech + marge], fill=(255, 255, 255, 255), width=7)
+    def reperes_carte(dessin, points, rayon):
+        """Départ en vert, arrivée en rouge."""
+        for a_s, couleur in ((ELAN, (40, 220, 90, 255)), (fin, (240, 50, 50, 255))):
+            x, y = points[min(int(np.searchsorted(s, a_s)), m - 1)]
+            dessin.ellipse([x - rayon, y - rayon, x + rayon, y + rayon], fill=couleur, outline=(255, 255, 255, 255),
+                           width=2)
+
+    reperes_carte(ImageDraw.Draw(carte), (xz - mini) / ech + marge, 11)
     carte.save(piste / "map.png")
     carte.save(piste / "ui" / "outline.png")
     (piste / "data" / "map.ini").write_text(
@@ -348,6 +357,7 @@ def generer(ident, dire=print):
     k = min(335 / taille[0], 180 / taille[1])
     pts = (xz - mini - taille / 2) * k + (177, 100)
     ImageDraw.Draw(vignette).line([tuple(v) for v in pts], fill=(255, 122, 40), width=4, joint="curve")
+    reperes_carte(ImageDraw.Draw(vignette), pts, 7)
     vignette.save(piste / "ui" / "preview.png")
 
     (piste / "ui" / "ui_track.json").write_text(json.dumps({

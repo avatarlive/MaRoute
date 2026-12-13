@@ -3,7 +3,7 @@ import io
 import pathlib
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from scipy.ndimage import distance_transform_edt
 
 ASSETS = pathlib.Path(__file__).parent / "assets"
@@ -179,6 +179,31 @@ def voute():
     rng = np.random.default_rng(13)
     img = _image(np.array([92, 90, 86]) + rng.normal(0, 10, (256, 256, 1)))
     ImageDraw.Draw(img).rectangle([70, 118, 186, 138], fill=(255, 214, 140))
+    return png(img)
+
+
+def damier():
+    a = np.indices((2, 16)).sum(0) % 2
+    return png(Image.fromarray((35 + 200 * a).astype("uint8")).resize((1024, 128), Image.NEAREST).convert("RGB"))
+
+
+def _police(taille):
+    """Arial gras de Windows : la police de secours de Pillow n'a pas les accents."""
+    try:
+        return ImageFont.truetype("arialbd.ttf", taille)
+    except OSError:
+        return ImageFont.load_default(size=taille)
+
+
+def banderole(texte, couleur):
+    img = Image.new("RGB", (1024, 128), couleur)
+    d = ImageDraw.Draw(img)
+    for x in (0, 960):  # damiers aux deux bouts
+        for i in range(2):
+            for j in range(4):
+                d.rectangle([x + i * 32, j * 32, x + i * 32 + 31, j * 32 + 31],
+                            fill=(20, 20, 20) if (i + j) % 2 else (240, 240, 240))
+    d.text((512, 64), texte, fill=(255, 255, 255), font=_police(96), anchor="mm")
     return png(img)
 
 
