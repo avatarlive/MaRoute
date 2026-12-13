@@ -40,7 +40,7 @@ def infos(nom):
 def telecharger(url, fichier):
     if not fichier.exists():
         fichier.parent.mkdir(parents=True, exist_ok=True)
-        fichier.write_bytes(donnees.fetch(url))
+        donnees.ecrire(fichier, donnees.fetch(url))
 
 
 if __name__ == "__main__":

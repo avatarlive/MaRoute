@@ -168,6 +168,20 @@ def terre():
     return png(_image(a * traces[None, :, None]))
 
 
+def beton():
+    rng = np.random.default_rng(12)
+    return png(_image(np.array([128, 126, 120]) + rng.normal(0, 12, (512, 512, 1))
+                      + 30 * (_nuages(rng, 512, 512, 12) - 0.5)[..., None]))
+
+
+def voute():
+    """Plafond de tunnel avec sa ligne de lampes."""
+    rng = np.random.default_rng(13)
+    img = _image(np.array([92, 90, 86]) + rng.normal(0, 10, (256, 256, 1)))
+    ImageDraw.Draw(img).rectangle([70, 118, 186, 138], fill=(255, 214, 140))
+    return png(img)
+
+
 def paille():
     rng = np.random.default_rng(9)
     img = _image(np.array([188, 156, 82]) + rng.normal(0, 18, (256, 256, 1)))

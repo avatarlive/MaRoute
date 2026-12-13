@@ -50,3 +50,19 @@ def dans_polygone(x, y, poly):
         if y1 != y2:
             dedans ^= ((y1 > y) != (y2 > y)) & (x < (x2 - x1) * (y - y1) / (y2 - y1) + x1)
     return dedans
+
+
+def quadrillage(xs, ys, arbre_route, dmax, bloc=400):
+    """Points (x, y) d'une grille, bloc par bloc, en sautant les blocs à plus de dmax de la route.
+    Sans cela, une longue spéciale créerait des dizaines de millions de points inutiles."""
+    pas = xs[1] - xs[0] if len(xs) > 1 else bloc
+    n = max(int(bloc / pas), 1)
+    for i in range(0, len(ys), n):
+        for j in range(0, len(xs), n):
+            x, y = xs[j:j + n], ys[i:i + n]
+            centre = ((x[0] + x[-1]) / 2, (y[0] + y[-1]) / 2)
+            rayon = np.hypot(x[-1] - x[0], y[-1] - y[0]) / 2
+            if arbre_route.query(centre)[0] - rayon > dmax + 2 * pas:
+                continue
+            gx, gy = np.meshgrid(x, y)
+            yield np.c_[gx.ravel(), gy.ravel()]

@@ -35,7 +35,7 @@ def ligne_ideale(fichier, points, demi):
     fichier.write_bytes(b"".join(out))
 
 
-def cameras(fichier, points, demi, ecart=85.0):
+def cameras(fichier, points, demi, couvert, terrain, ecart=85.0):
     """Une caméra de bord de route tous les ~85 m, qui suit la voiture."""
     cumul = np.r_[0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
     total = cumul[-1]
@@ -49,7 +49,11 @@ def cameras(fichier, points, demi, ecart=85.0):
         av[1] = 0
         av /= max(np.linalg.norm(av), 1e-9)
         cote = np.array([-av[2], 0, av[0]]) * (1 if k % 2 else -1)
-        pos = points[i] + cote * (demi + 1.2) + (0, 1.6 + (k % 3) * 0.5, 0)
+        if couvert[i]:  # dans un tunnel : accrochée en haut de la paroi
+            pos = points[i] + cote * (demi + 0.2) + (0, 2.8, 0)
+        else:  # jamais sous le talus
+            pos = points[i] + cote * (demi + 1.2) + (0, 1.6 + (k % 3) * 0.5, 0)
+            pos[1] = max(pos[1], terrain(pos[0], pos[2]) + 1.2)
         vise = points[int(np.searchsorted(cumul, debut + (fin - debut) * 0.3))] + (0, 0.7, 0) - pos
         vise /= max(np.linalg.norm(vise), 1e-9)
         haut = np.array([0, 1.0, 0]) - vise * vise[1]

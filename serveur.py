@@ -33,7 +33,7 @@ def nombre(v, mini, maxi):
 
 
 def intervalle(e):
-    de, a = sorted((nombre(e["de"], -30, 20000), nombre(e["a"], -30, 20000)))
+    de, a = sorted((nombre(e["de"], -30, maroute.LONGUEUR_MAX), nombre(e["a"], -30, maroute.LONGUEUR_MAX)))
     return {"de": round(de), "a": round(a)}
 
 
@@ -44,15 +44,15 @@ def cote(e):
 def nettoyer(o):
     """Ne garde des réglages envoyés par la page que ce que le générateur sait faire."""
     d = {"largeur": nombre(o.get("largeur", 5), 3, 10), "rives_blanches": bool(o.get("rives_blanches"))}
-    d["ralentisseurs"] = [round(nombre(r, 0, 20000)) for r in o.get("ralentisseurs", [])]
+    d["ralentisseurs"] = [round(nombre(r, 0, maroute.LONGUEUR_MAX)) for r in o.get("ralentisseurs", [])]
     d["murs"] = [{**intervalle(m), "cote": cote(m), "hauteur": nombre(m.get("hauteur", 0.8), 0.3, 3),
                   "type": "enduit" if m.get("type") == "enduit" else "pierre"} for m in o.get("murs", [])]
-    d["chicanes"] = [{"a": round(nombre(c["a"], 0, 20000)), "cote": cote(c),
+    d["chicanes"] = [{"a": round(nombre(c["a"], 0, maroute.LONGUEUR_MAX)), "cote": cote(c),
                       "portes": int(nombre(c.get("portes", 2), 2, 4))} for c in o.get("chicanes", [])]
     d["terre"] = [intervalle(t) for t in o.get("terre", [])]
     d["sans_arbres"] = [intervalle(t) for t in o.get("sans_arbres", [])]
     if o.get("asphalte_neuf_depuis") is not None:
-        d["asphalte_neuf_depuis"] = round(nombre(o["asphalte_neuf_depuis"], 0, 20000))
+        d["asphalte_neuf_depuis"] = round(nombre(o["asphalte_neuf_depuis"], 0, maroute.LONGUEUR_MAX))
     return d
 
 
@@ -66,7 +66,7 @@ def points_valides(points):
 def lancer(ident):
     def tache():
         try:
-            if not (assets.DOSSIER / "buisson_searsia_lucida.png").exists():
+            if not (assets.DOSSIER / "touffe_grass_medium_02.png").exists():
                 raise RuntimeError("Ressources manquantes : lance « python assets.py » une fois.")
             maroute.generer(ident, travail["lignes"].append)
         except Exception as e:

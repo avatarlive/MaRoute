@@ -21,9 +21,10 @@ from scipy.spatial import Delaunay, cKDTree
 import decor
 import donnees
 import kn5
+import ouvrages
 import replay
 import textures as tex
-from geometrie import normales_sommets, vers_le_haut
+from geometrie import normales_sommets, quadrillage, vers_le_haut
 
 ICI = pathlib.Path(__file__).parent
 def trouver_assetto():
@@ -51,7 +52,7 @@ def trouver_assetto():
 AC = trouver_assetto()
 MARGE = 160          # mètres de paysage autour de la route
 ELAN, FREINAGE = 30, 60  # route ajoutée avant le départ et après l'arrivée
-LONGUEUR_MAX = 20000
+LONGUEUR_MAX = 30000
 
 
 def identifiant(nom):
@@ -79,10 +80,10 @@ class Scene:
     def __init__(self):
         self.textures, self.materials, self.meshes, self.compte = {}, [], [], {}
 
-    def materiau(self, nom, image, shader="ksPerPixel", tested=0, ambient=0.42, diffuse=0.32):
+    def materiau(self, nom, image, shader="ksPerPixel", tested=0, ambient=0.42, diffuse=0.32, emissif=0):
         self.textures[nom + ".png"] = image
         self.materials.append(dict(name=nom, shader=shader, tested=tested, texture=nom + ".png", props=dict(
-            ksAmbient=ambient, ksDiffuse=diffuse, ksSpecular=0.02, ksSpecularEXP=10, ksEmissive=0,
+            ksAmbient=ambient, ksDiffuse=diffuse, ksSpecular=0.02, ksSpecularEXP=10, ksEmissive=emissif,
             ksAlphaRef=0.5 if tested else 0)))
         return len(self.materials) - 1
 
@@ -147,18 +148,32 @@ def generer(ident, dire=print):
     mnt = donnees.Grille("MNT", box, None if compacte else centre, MARGE + 30)
     mns = donnees.Grille("MNS", box, None if compacte else centre, MARGE + 30)
     ox, on = np.round((box[:2] + box[2:]) / 2)
-    alt0 = float(np.floor(mnt.z.min()))
+    alt0 = float(np.floor(mnt.mini))
 
     def monde(x, n, h):
         """x = est, y = altitude, z = sud."""
         return np.c_[x - ox, h - alt0, on - n]
 
     altitude = mnt(centre[:, 0], centre[:, 1])
+    latc, lonc = donnees.lambert93_inverse(centre[:, 0], centre[:, 1])
+    # la carte de l'IGN est demandée par tronçons de 3 km, pas sur un immense rectangle
+    zones = [(*(c.min(0) - MARGE), *(c.max(0) + MARGE))
+             for c in (centre[i:i + 3001] for i in range(0, len(centre) - 1, 3000))]
+    alerte = ""
+    try:
+        liste = donnees.ouvrages(zones)
+    except Exception as e:
+        print("  tunnels et ponts :", e)
+        liste, alerte = [], " ATTENTION : l'IGN ne répond pas, tunnels et ponts non repérés. Régénère plus tard."
+    couvert, pont = ouvrages.reperer(centre, liste)
+    altitude = ouvrages.raccorder(altitude, s, pont, 6)
+    altitude = ouvrages.raccorder(altitude, s, couvert, 8)
     # ponts : le relief laser efface le tablier, la route plongerait dans le ravin
     vide = grey_closing(altitude, 41, mode="nearest") - altitude > 1.5
     if vide.any():
         vide = binary_dilation(vide, iterations=4)
         altitude = np.interp(s, s[~vide], altitude[~vide])
+    altitude = ouvrages.lisser_impossible(altitude, s)
     profil = gaussian_filter1d(altitude, 5.0, mode="nearest")
     bosses = details.get("ralentisseurs", [])
     for r in bosses:
@@ -170,7 +185,11 @@ def generer(ident, dire=print):
         d, i = arbre_route.query(q)
         t = np.clip((d - demi - 0.6) / 4.0, 0, 1)
         t = t * t * (3 - 2 * t)
-        return (1 - t) * (profil[i] - 0.03 * np.clip((d - demi) / 0.6, 0, 1)) + t * mnt(q[:, 0], q[:, 1])
+        naturel = mnt(q[:, 0], q[:, 1])
+        h = (1 - t) * (profil[i] - 0.03 * np.clip((d - demi) / 0.6, 0, 1)) + t * naturel
+        # au-dessus d'un tunnel la montagne reste en place, assez haute pour ne pas traverser la voûte
+        dessus = np.where(d < demi + 1.5, np.maximum(naturel, profil[i] + ouvrages.VOUTE), naturel)
+        return np.where(couvert[i], dessus, h)
 
     dire("3/6 route et terrain")
     scene = Scene()
@@ -217,17 +236,21 @@ def generer(ident, dire=print):
     lots += [q[arbre_route.query(q)[0] > demi + 0.5]
              for q in (centre - droite * (demi + 0.8), centre + droite * (demi + 0.8))]
     for pas, dmin, dmax in ((2, demi + 1.8, 20), (5, 20, 60), (12, 60, marge_paysage)):
-        gx, gn = np.meshgrid(np.arange(box[0], box[2] + pas, pas), np.arange(box[1], box[3] + pas, pas))
-        q = np.c_[np.minimum(gx.ravel(), box[2]), np.minimum(gn.ravel(), box[3])]
-        dist = arbre_route.query(q, distance_upper_bound=dmax)[0]
-        lots.append(q[(dist >= dmin) & (dist < dmax)])
+        xs, ns = np.arange(box[0], box[2] + pas, pas), np.arange(box[1], box[3] + pas, pas)
+        for q in quadrillage(xs, ns, arbre_route, dmax):
+            q = np.minimum(q, box[2:])
+            dist = arbre_route.query(q, distance_upper_bound=dmax)[0]
+            lots.append(q[(dist >= dmin) & (dist < dmax)])
     q = np.unique(np.round(np.vstack(lots), 3), axis=0)
     tri = Delaunay(q).simplices.copy()
     cotes = np.linalg.norm(q[tri] - q[np.roll(tri, 1, axis=1)], axis=2).max(1)
-    tri = tri[(arbre_route.query(q[tri].mean(1))[0] > demi - 0.05) & (cotes < 40)]
+    proche = arbre_route.query(q)[1]
+    enterre = couvert[proche]
+    # pas de terrain sur la chaussée, sauf au-dessus des tunnels
+    tri = tri[((arbre_route.query(q[tri].mean(1))[0] > demi - 0.05) | enterre[tri].all(1)) & (cotes < 40)]
     hq = sol(q)
-    bord = arbre_route.query(q)[0] < demi + 0.05
-    hq[bord] = profil[arbre_route.query(q[bord])[1]]
+    bord = (arbre_route.query(q)[0] < demi + 0.05) & ~enterre
+    hq[bord] = profil[proche[bord]]
 
     milieu = q[tri].mean(1)
     pos = monde(q[:, 0], q[:, 1], hq)
@@ -252,21 +275,17 @@ def generer(ident, dire=print):
         t = tri[(case[:, 0] == i) & (case[:, 1] == j) & ~pres]
         scene.maillage("1GRASS", pos, np.clip(uv, 0.001, 0.999), t, mat, normales)
 
-    dire("4/6 maisons (OpenStreetMap)")
-    latc, lonc = donnees.lambert93_inverse(centre[:, 0], centre[:, 1])
-    mlat, mlon = MARGE / 111000, MARGE / 78000
-    bats = donnees.batiments(latc.min() - mlat, lonc.min() - mlon, latc.max() + mlat, lonc.max() + mlon)
-    alerte = ""
-    if bats is None:
-        bats, alerte = [], " ATTENTION : OpenStreetMap ne répond pas, piste sans maisons. Régénère plus tard."
-    proches = []
-    for b in bats:
-        x, n = donnees.lambert93(*np.array(b).T)
-        if arbre_route.query(np.c_[x, n])[0].min() < marge_paysage - 20:
-            proches.append(b)
+    dire("4/6 maisons (IGN)")
+    try:
+        bats = donnees.batiments(zones)
+    except Exception as e:
+        print("  maisons :", e)
+        bats, alerte = [], alerte + " ATTENTION : l'IGN ne répond pas, piste sans maisons. Régénère plus tard."
+    proches = [b for b in bats if arbre_route.query(b)[0].min() < marge_paysage - 20]
     empreintes = decor.maisons(scene, monde, proches, box, arbre_route, demi, mnt, mns)
-    decor.murets(scene, monde, details.get("murs", []), centre, distance, demi, arbre_route, sol)
-    decor.chicanes(scene, monde, details.get("chicanes", []), centre, distance, demi, sol)
+    decor.murets(scene, monde, details.get("murs", []), centre, distance, demi, arbre_route, sol, couvert)
+    decor.chicanes(scene, monde, details.get("chicanes", []), centre, distance, demi, profil)
+    ouvrages.construire(scene, monde, couvert, centre, profil, demi)
 
     dire("5/6 végétation (hauteurs mesurées au LiDAR)")
     decor.vegetation(scene, monde, box, arbre_route, demi, mnt, mns, sol, empreintes, centre,
@@ -308,7 +327,10 @@ def generer(ident, dire=print):
 
     ligne = monde(centre[:, 0], centre[:, 1], profil + 0.05)
     replay.ligne_ideale(piste / "ai" / "fast_lane.ai", ligne, demi)
-    replay.cameras(piste / "data" / "cameras.ini", ligne, demi)
+    def terrain_jeu(x, z):
+        return float(sol(np.array([[x + ox, on - z]]))[0] - alt0)
+
+    replay.cameras(piste / "data" / "cameras.ini", ligne, demi, couvert, terrain_jeu)
 
     xz = ligne[:, [0, 2]]
     mini, taille = xz.min(0), np.ptp(xz, axis=0)
@@ -338,13 +360,15 @@ def generer(ident, dire=print):
     pente = np.abs(np.gradient(profil, s))
     garde = (distance >= 0) & (s <= fin)
     bilan = {"longueur": round(float(longueur)), "bas": round(float(profil[garde].min())),
-             "haut": round(float(profil[garde].max())), "pente": round(float(100 * pente[garde].max()))}
+             "haut": round(float(profil[garde].max())), "pente": round(float(100 * pente[garde].max())),
+            "tunnels": round(float((couvert & garde).sum()))}
     (ICI / "sorties").mkdir(exist_ok=True)
     axe = [[round(float(a), 6), round(float(o), 6), round(float(x), 1)]
            for a, o, x in zip(latc[garde][::2], lonc[garde][::2], distance[garde][::2])]
     (ICI / "sorties" / f"{ident}.json").write_text(json.dumps({**bilan, "axe": axe}), encoding="utf-8")
     dire(f"Piste installée : {nom}. {bilan['longueur']} m, altitude {bilan['bas']} à {bilan['haut']} m, "
-         f"pente max {bilan['pente']} %." + alerte)
+         f"pente max {bilan['pente']} %"
+         + (f", {bilan['tunnels']} m de tunnel." if bilan["tunnels"] else ".") + alerte)
     return bilan
 
 

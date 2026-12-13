@@ -2,12 +2,10 @@
 import math
 
 import numpy as np
-from scipy.ndimage import maximum_filter
 from scipy.spatial import cKDTree
 
-import donnees
 import textures as tex
-from geometrie import dans_polygone, oreilles, vers_le_haut
+from geometrie import dans_polygone, oreilles, vers_le_haut, quadrillage
 
 
 def rectangle(poly):
@@ -52,7 +50,7 @@ def maisons(scene, monde, batiments, box, arbre_route, demi, mnt, mns):
     murs, aveugles = [Lot() for _ in range(3)], [Lot() for _ in range(3)]
     toit, empreintes = Lot(), []
     for b in batiments:
-        poly = np.c_[donnees.lambert93(*np.array(b).T)]
+        poly = b
         if (poly < box[:2] + 3).any() or (poly > box[2:] - 3).any() or arbre_route.query(poly)[0].min() < demi + 0.8:
             continue
         aire = np.sum(poly[:, 0] * np.roll(poly[:, 1], -1) - np.roll(poly[:, 0], -1) * poly[:, 1]) / 2
@@ -110,7 +108,7 @@ def maisons(scene, monde, batiments, box, arbre_route, demi, mnt, mns):
     return empreintes
 
 
-def murets(scene, monde, liste, centre, distance, demi, arbre_route, sol):
+def murets(scene, monde, liste, centre, distance, demi, arbre_route, sol, couvert):
     """Murets en bord de chaussée, d'après la fiche de détails de la piste."""
     if not liste:
         return
@@ -126,7 +124,7 @@ def murets(scene, monde, liste, centre, distance, demi, arbre_route, sol):
         pied = centre[ids] + droite[ids] * cote * (demi + 0.6)
         dos = centre[ids] + droite[ids] * cote * (demi + 0.95)
         z = sol(pied) - 0.1
-        libre = arbre_route.query(pied)[0] > demi + 0.4
+        libre = (arbre_route.query(pied)[0] > demi + 0.4) & ~couvert[ids]  # pas de muret dans un tunnel
         lot, haut = lots[m["type"]], m["hauteur"] + 0.1
         for k in range(len(ids) - 1):
             if not (libre[k] and libre[k + 1]):
@@ -145,7 +143,7 @@ def murets(scene, monde, liste, centre, distance, demi, arbre_route, sol):
             scene.maillage("1WALL", monde(a[:, 0], a[:, 1], a[:, 2]), lot.uv, lot.t, mats[nom])
 
 
-def chicanes(scene, monde, liste, centre, distance, demi, sol):
+def chicanes(scene, monde, liste, centre, distance, demi, profil):
     """Portes de bottes de paille alternées : on passe en slalom."""
     if not liste:
         return
@@ -162,7 +160,7 @@ def chicanes(scene, monde, liste, centre, distance, demi, sol):
             while ecart > -demi + 2.6:  # on laisse au moins 2,6 m de passage
                 m = centre[i] + v * ecart
                 coins = [m + u * a + v * b for a, b in ((-0.3, -0.45), (0.3, -0.45), (0.3, 0.45), (-0.3, 0.45))]
-                z = float(sol(m[None])[0]) - 0.02
+                z = float(profil[i]) - 0.02
                 for k in range(4):
                     a, b = coins[k], coins[(k + 1) % 4]
                     lot.face([(*a, z), (*b, z), (*b, z + 0.8), (*a, z + 0.8)],
@@ -196,10 +194,13 @@ def panneaux(scene, monde, prefixe, pts, mats):
 
 
 def semis(rng, box, pas, arbre_route, dmin, dmax):
-    gx, gn = np.meshgrid(np.arange(box[0] + 2, box[2] - 2, pas), np.arange(box[1] + 2, box[3] - 2, pas))
-    a = np.c_[gx.ravel(), gn.ravel()] + rng.uniform(-pas * 0.4, pas * 0.4, (gx.size, 2))
-    d = arbre_route.query(a)[0]
-    return a[(d >= dmin) & (d < dmax)]
+    lots = [np.empty((0, 2))]
+    for a in quadrillage(np.arange(box[0] + 2, box[2] - 2, pas), np.arange(box[1] + 2, box[3] - 2, pas),
+                         arbre_route, dmax + pas):
+        a = a + rng.uniform(-pas * 0.4, pas * 0.4, a.shape)
+        d = arbre_route.query(a)[0]
+        lots.append(a[(d >= dmin) & (d < dmax)])
+    return np.vstack(lots)
 
 
 def hors_maisons(a, empreintes):
@@ -241,13 +242,16 @@ def vegetation(scene, monde, box, arbre_route, demi, mnt, mns, sol, empreintes, 
     mat_buisson = mat("buisson", img_buisson)
     mats_touffe = [mat(f"touffe_{k}", tex.touffe(20 + k)) for k in range(2)]
 
-    canopee = np.clip(mns.z - mnt.z, 0, 25)
-    voisin = maximum_filter(canopee, 3)
-
     def hauteur(a):
-        r = np.clip((box[3] - a[:, 1]).astype(int), 0, voisin.shape[0] - 1)
-        c = np.clip((a[:, 0] - box[0]).astype(int), 0, voisin.shape[1] - 1)
-        return voisin[r, c]
+        """Hauteur de la végétation : la plus grande des 3 x 3 mètres autour du point."""
+        r = (box[3] - a[:, 1]).astype(int)
+        c = (a[:, 0] - box[0]).astype(int)
+        h = np.zeros(len(a), "f4")
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                rr, cc = np.clip(r + dr, 0, mnt.h - 1), np.clip(c + dc, 0, mnt.w - 1)
+                h = np.maximum(h, np.clip(mns.pixels(rr, cc) - mnt.pixels(rr, cc), 0, 25))
+        return h
 
     arbres = []
     for pas, dmin, dmax in ((3.0, demi + 2.4, 45), (5.0, 45, 110), (7.0, 110, marge - 4)):  # marge : largeur du paysage

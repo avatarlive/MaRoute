@@ -8,7 +8,7 @@ Tu cliques un départ et une arrivée sur une carte, et la piste est installée 
 
 - **Vrai relief** mesuré au laser (IGN LiDAR HD), pentes et dévers compris.
 - **Photo aérienne** au loin, asphalte, herbe et sous-bois texturés de près.
-- **Arbres, broussailles et maisons** placés d'après les hauteurs mesurées et les bâtiments d'OpenStreetMap.
+- **Arbres, broussailles et maisons** placés d'après les hauteurs mesurées et les bâtiments de l'IGN.
 - **Chronométrage point à point**, caméras de replay, carte du circuit.
 - **Import GPX et KML**.
 - **Éditeur** : murets, ralentisseurs, chicanes, portions en terre, zones sans arbres, largeur, lignes blanches.
@@ -67,7 +67,7 @@ Si le jeu ou Blender ne sont pas trouvés, indique leur emplacement avec les var
 |---|---|
 | `serveur.py`, `web/` | interface |
 | `maroute.py` | génération d'une piste |
-| `donnees.py` | téléchargements (IGN, OpenStreetMap, OSRM) |
+| `donnees.py` | téléchargements (IGN, OSRM) |
 | `decor.py`, `textures.py` | maisons, végétation, textures |
 | `kn5.py`, `replay.py` | formats d'Assetto Corsa |
 | `assets.py`, `rendu_plante.py` | préparation des textures et des arbres |
@@ -78,7 +78,8 @@ Tes pistes et réglages sont rangés dans `details/` et `sorties/`, sur ton PC u
 ## Limites
 
 - **France métropolitaine**, là où le LiDAR HD de l'IGN est disponible.
-- **20 km** au maximum. Au-delà de quelques kilomètres, la génération prend 10 à 30 minutes et la piste peut dépasser 200 Mo, au risque de ramer.
+- Les maisons, tunnels et ponts viennent de la BD TOPO de l'IGN : s'il en manque un dans la BD TOPO, il manquera dans la piste.
+- **30 km** au maximum. Au-delà de quelques kilomètres, la génération prend 10 à 30 minutes ou plus et la piste peut dépasser 200 Mo (environ 500 Mo pour 30 km), au risque de ramer. Prévoir 8 Go de mémoire vive et fermer les autres gros programmes.
 - Les maisons et les abords sont vraisemblables, pas identiques à la réalité.
 - Pas d'adversaires IA garantis, pas de notes de copilote, pas de BeamNG ni de Richard Burns Rally.
 - Projet jeune, testé sur peu de routes et une seule configuration : les retours sont bienvenus dans les *Issues*.
@@ -86,7 +87,7 @@ Tes pistes et réglages sont rangés dans `details/` et `sorties/`, sur ton PC u
 ## Données et crédits
 
 - Relief, photos aériennes, routes, géocodage : [IGN / Géoplateforme](https://geoservices.ign.fr/), Licence Ouverte.
-- Carte et bâtiments : © les contributeurs d'[OpenStreetMap](https://www.openstreetmap.org/copyright), ODbL.
+- Itinéraire : © les contributeurs d'[OpenStreetMap](https://www.openstreetmap.org/copyright), ODbL.
 - Itinéraires : serveur de démonstration d'[OSRM](https://project-osrm.org/), à utiliser avec modération.
 - Textures et modèles : [Poly Haven](https://polyhaven.com/), CC0.
 - Carte interactive : [Leaflet](https://leafletjs.com/), licence BSD (`web/LICENSE-leaflet.txt`).

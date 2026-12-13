@@ -157,9 +157,10 @@ async function tracer() {
     } catch (e) { if (moi === demande) $("resume").textContent = "Itinéraire impossible : " + e.message; return; }
   }
   L.polyline(axe, {color: "#ff5a1f", weight: 5}).addTo(neuf);
-  if (longueur > 20000) $("resume").textContent += " — trop long (20 km maximum)";
-  $("b-generer").disabled = longueur > 20000 || longueur < 100;
+  if (longueur > 30000) $("resume").textContent += " — trop long (30 km maximum)";
+  $("b-generer").disabled = !generable();
 }
+const generable = () => longueur >= 100 && longueur <= 30000;
 
 map.on("click", e => {
   if (!$("neuve").hidden) {
@@ -250,10 +251,13 @@ $("b-generer").onclick = async () => {
 async function suivre() {
   $("b-generer").disabled = $("b-refaire").disabled = true;
   let s;
-  try { s = await api("api/etat"); } catch { return journal("MaRoute ne répond plus : relance MaRoute.bat.", true); }
+  try { s = await api("api/etat"); } catch {
+    $("b-generer").disabled = !generable(); $("b-refaire").disabled = false;
+    return journal("MaRoute ne répond plus : relance MaRoute.bat.", true);
+  }
   journal(s.lignes.join("\n") + (s.erreur ? "\nErreur : " + s.erreur : s.en_cours ? "\n… patiente quelques minutes" : ""), s.erreur);
   if (s.en_cours) return void setTimeout(suivre, 1500);
-  $("b-generer").disabled = longueur < 100; $("b-refaire").disabled = false;
+  $("b-generer").disabled = !generable(); $("b-refaire").disabled = false;
   if (!s.erreur && piste && piste.id === s.id) ouvrir(s.id);
   if (!$("pistes").hidden) lister();
 }
