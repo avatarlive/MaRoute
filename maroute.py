@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw
 from scipy.ndimage import binary_dilation, gaussian_filter1d, grey_closing
 from scipy.spatial import Delaunay, cKDTree
 
+import ambiance
 import decor
 import donnees
 import kn5
@@ -53,6 +54,10 @@ AC = trouver_assetto()
 MARGE = 160          # mètres de paysage autour de la route
 ELAN, FREINAGE = 30, 60  # route ajoutée avant le départ et après l'arrivée
 LONGUEUR_MAX = 30000
+LISSAGE_ROUTE = 2.0  # mètres ; 5 aplatissait toutes les bosses
+DEVERS = 0.03
+PERIODE = 12  # longueur de la texture de chaussée, en mètres
+BOMBE = 0.04  # le milieu de la chaussée est 4 cm au-dessus des bords
 
 
 def identifiant(nom):
@@ -80,7 +85,7 @@ class Scene:
     def __init__(self):
         self.textures, self.materials, self.meshes, self.compte = {}, [], [], {}
 
-    def materiau(self, nom, image, shader="ksPerPixel", tested=0, ambient=0.42, diffuse=0.32, emissif=0):
+    def materiau(self, nom, image, shader="ksPerPixel", tested=0, ambient=0.26, diffuse=0.5, emissif=0):
         self.textures[nom + ".png"] = image
         self.materials.append(dict(name=nom, shader=shader, tested=tested, texture=nom + ".png", props=dict(
             ksAmbient=ambient, ksDiffuse=diffuse, ksSpecular=0.02, ksSpecularEXP=10, ksEmissive=emissif,
@@ -174,7 +179,11 @@ def generer(ident, dire=print):
         vide = binary_dilation(vide, iterations=4)
         altitude = np.interp(s, s[~vide], altitude[~vide])
     altitude = ouvrages.lisser_impossible(altitude, s)
-    profil = gaussian_filter1d(altitude, 5.0, mode="nearest")
+    profil = gaussian_filter1d(altitude, LISSAGE_ROUTE, mode="nearest")  # assez pour le bruit, pas pour les crêtes
+    # dévers : la chaussée penche vers l'intérieur des virages (3 % au plus), pas dans les tunnels
+    cap = np.unwrap(np.arctan2(*np.gradient(centre, axis=0).T[::-1]))
+    devers = gaussian_filter1d(np.clip(np.gradient(cap) / np.maximum(np.gradient(s), 1e-6) * 45, -DEVERS, DEVERS), 6.0)
+    devers[couvert] = 0
     bosses = details.get("ralentisseurs", [])
     for r in bosses:
         x = np.clip((distance - r) / 2.0, -1, 1)
@@ -186,7 +195,9 @@ def generer(ident, dire=print):
         t = np.clip((d - demi - 0.6) / 4.0, 0, 1)
         t = t * t * (3 - 2 * t)
         naturel = mnt(q[:, 0], q[:, 1])
-        h = (1 - t) * (profil[i] - 0.03 * np.clip((d - demi) / 0.6, 0, 1)) + t * naturel
+        lateral = np.clip(((q - centre[i]) * droite[i]).sum(1), -demi, demi)
+        route = profil[i] + devers[i] * lateral
+        h = (1 - t) * (route - 0.03 * np.clip((d - demi) / 0.6, 0, 1)) + t * naturel
         # au-dessus d'un tunnel la montagne reste en place, assez haute pour ne pas traverser la voûte
         dessus = np.where(d < demi + 1.5, np.maximum(naturel, profil[i] + ouvrages.VOUTE), naturel)
         return np.where(couvert[i], dessus, h)
@@ -196,11 +207,15 @@ def generer(ident, dire=print):
     d = np.gradient(centre, axis=0)
     d /= np.linalg.norm(d, axis=1, keepdims=True)
     droite = np.c_[d[:, 1], -d[:, 0]]
-    bords = [centre - droite * demi, centre, centre + droite * demi]
-    pos = np.vstack([monde(b[:, 0], b[:, 1], profil + (0.02 if k == 1 else 0)) for k, b in enumerate(bords)])
+    # profil en travers : bombé (l'eau s'écoule vers les bords), plus le dévers dans les virages
+    largeurs = (-1, -0.5, 0, 0.5, 1)
+    bords = [centre + droite * demi * t for t in largeurs]
+    pos = np.vstack([monde(b[:, 0], b[:, 1], profil + devers * t * demi + BOMBE * (1 - t * t))
+                     for t, b in zip(largeurs, bords)])
     m = len(centre)
-    uv = np.vstack([np.c_[np.full(m, u), s / 8] for u in (0, 0.5, 1)])
-    rives = details.get("rives_blanches", False)
+    uv = np.vstack([np.c_[np.full(m, (t + 1) / 2), s / PERIODE] for t in largeurs])
+    rives = details.get("rives_blanches", largeur >= 5.5)
+    axe = details.get("ligne_centrale", largeur >= 4.8)
     neuf = details.get("asphalte_neuf_depuis", 1e9)
     terres = details.get("terre", [])
     groupes = {}
@@ -210,29 +225,30 @@ def generer(ident, dire=print):
         if deja[i] and deja[i + 1]:
             continue
         x = (distance[i] + distance[i + 1]) / 2
-        sorte = "neuf" if x > neuf else "asphalte"
+        sorte = "neuf" if x > neuf else f"asphalte_{int(x // 48) % 3}"  # trois revêtements : la texture ne se répète pas
         if any(t["de"] <= x <= t["a"] for t in terres):
             sorte = "terre"
         for r in bosses:
             if abs(x - r) < 2:
                 sorte = f"bosse_{r}"
-        for k in (0, 1):
+        for k in range(len(largeurs) - 1):
             p0, p1 = k * m + i, (k + 1) * m + i
             groupes.setdefault(sorte, []).extend([(p0, p1, p0 + 1), (p1, p1 + 1, p0 + 1)])
     for sorte, tri in groupes.items():
         coords = uv
         if sorte.startswith("bosse"):
             debut = float(sorte.split("_")[1]) - 2
-            coords = np.c_[uv[:, 0], np.tile((distance - debut) / 4, 3)]
+            coords = np.c_[uv[:, 0], np.tile((distance - debut) / 4, len(largeurs))]
         if sorte == "terre":
             image = tex.terre()
         else:
-            image = tex.asphalte(rives, neuf=sorte == "neuf", ralentisseur=sorte.startswith("bosse"))
+            image = tex.asphalte(rives, neuf=sorte == "neuf", ralentisseur=sorte.startswith("bosse"),
+                                 graine=int(sorte[-1]) + 1 if sorte.startswith("asphalte") else 1, axe=axe)
         scene.maillage("1DIRT" if sorte == "terre" else "1ROAD", pos, coords,
                        vers_le_haut(pos, np.array(tri)), scene.materiau(sorte, image))
 
     # points du terrain : serrés près de la route, espacés au loin
-    lots = [q[arbre_route.query(q)[0] > demi - 0.1] for q in (bords[0], bords[2])]
+    lots = [q[arbre_route.query(q)[0] > demi - 0.1] for q in (bords[0], bords[-1])]
     lots += [q[arbre_route.query(q)[0] > demi + 0.5]
              for q in (centre - droite * (demi + 0.8), centre + droite * (demi + 0.8))]
     for pas, dmin, dmax in ((2, demi + 1.8, 20), (5, 20, 60), (12, 60, marge_paysage)):
@@ -250,7 +266,8 @@ def generer(ident, dire=print):
     tri = tri[((arbre_route.query(q[tri].mean(1))[0] > demi - 0.05) | enterre[tri].all(1)) & (cotes < 40)]
     hq = sol(q)
     bord = (arbre_route.query(q)[0] < demi + 0.05) & ~enterre
-    hq[bord] = profil[proche[bord]]
+    lat = np.clip(((q[bord] - centre[proche[bord]]) * droite[proche[bord]]).sum(1), -demi, demi)
+    hq[bord] = profil[proche[bord]] + devers[proche[bord]] * lat
 
     milieu = q[tri].mean(1)
     pos = monde(q[:, 0], q[:, 1], hq)
@@ -259,9 +276,9 @@ def generer(ident, dire=print):
     pres = arbre_route.query(milieu)[0] < demi + 6
     bois = pres & (mns(milieu[:, 0], milieu[:, 1]) - mnt(milieu[:, 0], milieu[:, 1]) > 3)
     uvsol = (q - box[:2]) / 4
-    scene.maillage("1GRASS", pos, uvsol, tri[pres & ~bois], scene.materiau("herbe", tex.herbe(), ambient=0.45,
-                                                                          diffuse=0.25), normales)
-    scene.maillage("1GRASS", pos, uvsol, tri[bois], scene.materiau("sous_bois", tex.sous_bois(), diffuse=0.25),
+    scene.maillage("1GRASS", pos, uvsol, tri[pres & ~bois], scene.materiau("herbe", tex.herbe(), ambient=0.28,
+                                                                          diffuse=0.45), normales)
+    scene.maillage("1GRASS", pos, uvsol, tri[bois], scene.materiau("sous_bois", tex.sous_bois(), ambient=0.26, diffuse=0.45),
                    normales)
     # au loin : la photo aérienne, en dalles de 256 m
     case = ((milieu - box[:2]) // 256).astype(int)
@@ -269,8 +286,8 @@ def generer(ident, dire=print):
     definition = 1280 if len(dalles) <= 40 else 768
     for i, j in dalles:
         coin = (box[0] + i * 256, box[1] + j * 256, box[0] + (i + 1) * 256, box[1] + (j + 1) * 256)
-        mat = scene.materiau(f"sol_{i}_{j}", tex.png(donnees.photo(coin, definition, definition)),
-                             ambient=0.45, diffuse=0.25)
+        mat = scene.materiau(f"sol_{i}_{j}", tex.png(tex.contraste(donnees.photo(coin, definition, definition))),
+                             ambient=0.28, diffuse=0.45)
         uv = np.c_[(q[:, 0] - coin[0]) / 256, (coin[3] - q[:, 1]) / 256]
         t = tri[(case[:, 0] == i) & (case[:, 1] == j) & ~pres]
         scene.maillage("1GRASS", pos, np.clip(uv, 0.001, 0.999), t, mat, normales)
@@ -286,6 +303,17 @@ def generer(ident, dire=print):
     decor.murets(scene, monde, details.get("murs", []), centre, distance, demi, arbre_route, sol, couvert)
     decor.chicanes(scene, monde, details.get("chicanes", []), centre, distance, demi, profil)
     ouvrages.construire(scene, monde, couvert, centre, profil, demi)
+    kappa, serre = ambiance.virages(centre, s, couvert)
+    pose = ambiance.parapets(scene, monde, centre, droite, profil, devers, demi, couvert, sol, kappa, serre)
+    decor.glissieres(scene, monde, centre, profil, devers, demi, couvert, sol, pose)
+    ambiance.cloture(scene, monde, centre, d, droite, demi, couvert, sol, profil, kappa, serre)
+    ambiance.poteaux(scene, monde, centre, d, droite, demi, couvert, sol)
+    ambiance.rochers(scene, monde, centre, droite, demi, couvert, sol)
+    ambiance.panneaux_virage(scene, monde, centre, d, droite, demi, couvert, sol, kappa, serre)
+    ambiance.marques_pneus(scene, monde, centre, droite, profil, devers, demi, couvert, kappa, serre)
+    ambiance.bordures(scene, monde, centre, droite, profil, devers, demi, couvert, kappa, serre)
+    ambiance.spectateurs(scene, monde, centre, s, d, droite, demi, couvert, sol, kappa, serre, ELAN, s[-1] - FREINAGE)
+    ambiance.fleurs(scene, monde, centre, droite, demi, couvert, sol)
     decor.portiques(scene, monde, centre, s, profil, demi, ELAN, s[-1] - FREINAGE)
 
     dire("5/6 végétation (hauteurs mesurées au LiDAR)")
@@ -320,8 +348,14 @@ def generer(ident, dire=print):
         (piste / dossier).mkdir(parents=True)
     kn5.write(piste / f"{ident}.kn5", scene.textures, scene.materials, scene.meshes, reperes)
 
-    surfaces = (AC / "system" / "data" / "surfaces.ini").read_text().split("[SURFACE_2]")[0]
-    surfaces += ("[SURFACE_2]\nKEY=DIRT\nFRICTION=0.74\nDAMPING=0\nWAV=sand.wav\nWAV_PITCH=0\nFF_EFFECT=NULL\n"
+    surfaces = (AC / "system" / "data" / "surfaces.ini").read_text().split("[SURFACE_0]")[0]
+    surfaces += ("[SURFACE_0]\nKEY=ROAD\nFRICTION=0.97\nDAMPING=0\nWAV=\nWAV_PITCH=0\nFF_EFFECT=NULL\n"
+                 "DIRT_ADDITIVE=0\nIS_VALID_TRACK=1\nBLACK_FLAG_TIME=0\nSIN_HEIGHT=0.003\nSIN_LENGTH=1.5\n"
+                 "IS_PITLANE=0\nVIBRATION_GAIN=0.06\nVIBRATION_LENGTH=1.5\n\n"
+                 "[SURFACE_1]\nKEY=GRASS\nFRICTION=0.55\nDAMPING=0.05\nWAV=grass.wav\nWAV_PITCH=0\nFF_EFFECT=NULL\n"
+                 "DIRT_ADDITIVE=1\nIS_VALID_TRACK=0\nBLACK_FLAG_TIME=0\nSIN_HEIGHT=0.04\nSIN_LENGTH=0.6\n"
+                 "IS_PITLANE=0\nVIBRATION_GAIN=0.3\nVIBRATION_LENGTH=0.6\n\n")
+    surfaces += ("[SURFACE_2]\nKEY=DIRT\nFRICTION=0.7\nDAMPING=0\nWAV=sand.wav\nWAV_PITCH=0\nFF_EFFECT=NULL\n"
                  "DIRT_ADDITIVE=0.4\nIS_VALID_TRACK=1\nBLACK_FLAG_TIME=0\nSIN_HEIGHT=0.012\nSIN_LENGTH=0.5\n"
                  "IS_PITLANE=0\nVIBRATION_GAIN=0.3\nVIBRATION_LENGTH=0.6\n")
     (piste / "data" / "surfaces.ini").write_text(surfaces)

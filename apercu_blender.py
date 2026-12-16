@@ -82,7 +82,7 @@ def abscisses(n):
     """Distance le long de la route (les ralentisseurs ont leur propre échelle de texture)."""
     v = n["vertices"]["uv"][np.abs(n["vertices"]["uv"][:, 0] - 0.5) < 0.01, 1]
     nom = k["materials"][n["material"]]["name"]
-    return v * 4 + float(nom.split("_")[1]) - 2 + 30 if nom.startswith("bosse") else v * 8
+    return v * 4 + float(nom.split("_")[1]) - 2 + 30 if nom.startswith("bosse") else v * 12
 
 
 s = np.concatenate([abscisses(n) for n in route])

@@ -53,7 +53,7 @@ def lisser_impossible(altitude, s):
     """Remplace les marches et les pics plus raides qu'aucune route."""
     faux = np.zeros(len(s), bool)
     for _ in range(60):
-        raide = np.abs(np.gradient(gaussian_filter1d(altitude, 5.0, mode="nearest"), s)) > PENTE_MAX
+        raide = np.abs(np.gradient(gaussian_filter1d(altitude, 2.0, mode="nearest"), s)) > PENTE_MAX
         if not raide.any():
             break
         faux |= binary_dilation(raide, iterations=6)
@@ -74,7 +74,7 @@ def construire(scene, monde, couvert, centre, profil, demi):
     voute = scene.materiau("voute", tex.voute(), ambient=0.5, diffuse=0.2, emissif=0.3)
     large = demi + 0.6
 
-    def bande(prefixe, ids, a, b, mat):
+    def bande(prefixe, ids, a, b, mat, vers=1):
         """Ruban le long de l'axe entre deux bords (écart latéral, hauteur), visible des deux côtés."""
         n = len(ids)
         pos = np.vstack([monde(*(centre[ids] + droite[ids] * e).T, profil[ids] + h) for e, h in (a, b)])
@@ -84,7 +84,7 @@ def construire(scene, monde, couvert, centre, profil, demi):
             q = (i, i + 1, n + i + 1, n + i)
             tri += [(q[0], q[1], q[2]), (q[0], q[2], q[3]), (q[0], q[2], q[1]), (q[0], q[3], q[2])]
         # les deux faces ont besoin de sommets séparés pour que l'éclairage reste correct
-        normales = np.tile(np.array([0, 1, 0], "f4"), (len(pos), 1))
+        normales = np.tile(np.array([0, vers, 0], "f4"), (len(pos), 1))
         scene.maillage(prefixe, pos, uv, tri, mat, normales)
 
     troncons, nombre = label(couvert)
@@ -95,7 +95,7 @@ def construire(scene, monde, couvert, centre, profil, demi):
         for cote in (-1, 1):
             bande("1WALL", ids, (cote * large, -0.3), (cote * large, PLAFOND), beton)
             bande("1ROAD", ids, (cote * demi, 0.0), (cote * large, 0.0), beton)
-        bande("TUNNEL", ids, (-large, PLAFOND), (large, PLAFOND), voute)
+        bande("TUNNEL", ids, (-large, PLAFOND), (large, PLAFOND), voute, -1)
         for i in (ids[0], ids[-1]):  # encadrement de l'entrée
             faces = [(-large - 1.2, -large, -0.5, VOUTE + 0.4), (large, large + 1.2, -0.5, VOUTE + 0.4),
                      (-large, large, PLAFOND, VOUTE + 0.4)]

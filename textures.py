@@ -37,10 +37,17 @@ def _image(a):
     return Image.fromarray(np.clip(a, 0, 255).astype("uint8"))
 
 
-def asphalte(rives=False, neuf=False, ralentisseur=False):
-    """4,5 m de large sur 8 m de long : grain réel, traces de roues, gravillons en rive."""
-    rng = np.random.default_rng(1)
-    large, haut = 1024, 2048
+def contraste(img, gain=0.86, saturation=1.25, courbe=1.18):
+    """Photo aérienne : plus sombre, plus saturée, ombres plus creusées (elle est délavée par nature)."""
+    gris = img.convert("L").convert("RGB")
+    a = np.array(Image.blend(gris, img, saturation)).astype(float) / 255
+    return _image(255 * gain * a ** courbe)
+
+
+def asphalte(rives=False, neuf=False, ralentisseur=False, graine=1, axe=False):
+    """5 m de large sur 12 m de long : grain réel, traces de roues, gravillons en rive, marquage."""
+    rng = np.random.default_rng(graine)
+    large, haut = 1024, 2304
     a = _mosaique("asphalte", 512, large, haut)
     moyenne = a.mean((0, 1))
     a = moyenne + np.maximum(a - moyenne, -14) * 0.85
@@ -53,12 +60,35 @@ def asphalte(rives=False, neuf=False, ralentisseur=False):
     a = a * (1 - m) + gravier * m
     if neuf:
         a = np.where(m > 0.5, a, a.mean((0, 1)) * 0.3 + a * 0.45)
+    else:  # vieille route : rapiéçages, fissures, bitume de colmatage, tache d'huile
+        usure, pieces = Image.new("L", (large, haut), 0), Image.new("L", (large, haut), 0)
+        u, p = ImageDraw.Draw(usure), ImageDraw.Draw(pieces)
+        for _ in range(int(rng.integers(4, 9))):
+            x0, y0 = rng.uniform(0.12, 0.88) * large, rng.uniform(0.06, 0.9) * haut
+            cap, pts = rng.uniform(0, 2 * np.pi), []
+            for _ in range(int(rng.integers(10, 30))):
+                pts.append((x0, y0))
+                cap += rng.normal(0, 0.55)
+                x0, y0 = x0 + np.cos(cap) * 12, y0 + np.sin(cap) * 12
+            u.line(pts, fill=int(rng.uniform(120, 210)), width=int(rng.integers(1, 3)))
+        for c in (0.29, 0.71):  # bitume coulé sur une fissure longitudinale
+            if rng.random() < 0.6:
+                y0 = rng.uniform(0.1, 0.6) * haut
+                xs = c * large + np.cumsum(rng.normal(0, 2.5, 200)) * 0.6
+                u.line([(float(x), y0 + k * 4) for k, x in enumerate(xs)], fill=150, width=4)
+        huile = np.exp(-(((np.arange(large) / large - 0.5) / 0.05) ** 2))[None, :] * \
+            np.exp(-(((np.arange(haut) / haut - rng.uniform(0.2, 0.8)) / 0.08) ** 2))[:, None]
+        f = np.array(usure.filter(ImageFilter.GaussianBlur(0.9))).astype(float) / 255
+        r = np.array(pieces.filter(ImageFilter.GaussianBlur(1.2))).astype(float) / 255
+        fond = (1 - m[..., 0])[..., None]
+        a = a * (1 - 0.16 * r[..., None] * fond) * (1 - 0.7 * f[..., None] * fond) * (1 - 0.35 * huile[..., None] * fond)
     peinture = Image.new("L", (large, haut), 0)
     d = ImageDraw.Draw(peinture)
-    if rives:
+    if rives:  # lignes de rive continues
         for x0 in (int(large * 0.07), int(large * 0.93)):
-            for y0 in (0, haut // 2):
-                d.rectangle([x0 - 11, y0, x0 + 11, y0 + int(haut * 1.5 / 8)], fill=215)
+            d.rectangle([x0 - 10, 0, x0 + 10, haut], fill=215)
+    if axe and not ralentisseur:  # axe : trait de 3 m tous les 12 m
+        d.rectangle([large // 2 - 12, 0, large // 2 + 12, haut // 4], fill=225)
     if ralentisseur:  # ici l'image couvre 4 m : trois triangles par voie
         for centre in (0.28, 0.72):
             for k in (-1, 0, 1):
@@ -73,7 +103,7 @@ def pierre():
 
 
 def herbe():
-    return png(_image(_mosaique("herbe", 512, 1024, 1024) * [0.92, 1.18, 0.9]))
+    return png(_image(_mosaique("herbe", 512, 1024, 1024) * [0.98, 1.06, 0.8] * 0.9))
 
 
 def sous_bois():
@@ -177,8 +207,10 @@ def beton():
 def voute():
     """Plafond de tunnel avec sa ligne de lampes."""
     rng = np.random.default_rng(13)
-    img = _image(np.array([92, 90, 86]) + rng.normal(0, 10, (256, 256, 1)))
-    ImageDraw.Draw(img).rectangle([70, 118, 186, 138], fill=(255, 214, 140))
+    img = _image(np.array([64, 62, 60]) + rng.normal(0, 8, (256, 256, 1)))
+    d = ImageDraw.Draw(img)
+    for y0 in (12, 224):  # petites lampes près des parois (l'image est en travers de la route), jamais au centre
+        d.rectangle([104, y0, 152, y0 + 20], fill=(255, 226, 170))
     return png(img)
 
 
@@ -205,6 +237,107 @@ def banderole(texte, couleur):
                             fill=(20, 20, 20) if (i + j) % 2 else (240, 240, 240))
     d.text((512, 64), texte, fill=(255, 255, 255), font=_police(96), anchor="mm")
     return png(img)
+
+
+def glissiere():
+    """Acier galvanisé, deux ondes en long."""
+    rng = np.random.default_rng(21)
+    y = np.linspace(0, 1, 128)[:, None]
+    onde = 0.82 + 0.18 * np.cos(y * 2 * np.pi * 2)
+    a = (np.array([150, 154, 156]) + rng.normal(0, 6, (128, 256, 1)) + 22 * (_nuages(rng, 256, 128, 8) - 0.5)[..., None]) \
+        * onde[..., None]
+    a[:, :, 2] += 3
+    return png(_image(a))
+
+
+def balise():
+    """Borne de bord de route : blanche, tête noire et catadioptre."""
+    img = Image.new("RGB", (64, 128), (232, 232, 226))
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, 63, 34], fill=(28, 28, 28))
+    d.rectangle([14, 8, 49, 26], fill=(214, 40, 30))
+    return png(img)
+
+
+def bois():
+    """Planches et poteaux : veinage vertical."""
+    rng = np.random.default_rng(31)
+    a = np.array([104, 80, 56]) + rng.normal(0, 16, (1, 128, 1)) + rng.normal(0, 5, (128, 128, 1))
+    a[:, ::32] *= 0.6  # joints entre planches
+    return png(_image(a))
+
+
+def roche():
+    rng = np.random.default_rng(32)
+    a = np.array([126, 118, 106]) + rng.normal(0, 14, (256, 256, 1)) + 60 * (_nuages(rng, 256, 256, 9) - 0.5)[..., None]
+    return png(_image(a))
+
+
+def uni(couleur):
+    return png(Image.new("RGB", (8, 8), couleur))
+
+
+def panneau_virage(gauche):
+    """Triangle de danger « virage » : bord rouge, flèche noire. L'extérieur est transparent."""
+    img = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.polygon([(128, 4), (252, 232), (4, 232)], fill=(200, 30, 30, 255))
+    d.polygon([(128, 44), (222, 214), (34, 214)], fill=(245, 245, 240, 255))
+    d.line([(128, 198), (128, 150), (146, 118), (176, 98)], fill=(20, 20, 20, 255), width=14, joint="curve")
+    d.polygon([(192, 86), (166, 82), (178, 112)], fill=(20, 20, 20, 255))
+    return png(img.transpose(Image.FLIP_LEFT_RIGHT) if gauche else img)
+
+
+def traces_pneus():
+    """Deux traînées de gomme (RGBA, découpées) : la largeur couvre 2,2 m, une roue à gauche, une à droite."""
+    rng = np.random.default_rng(41)
+    x = np.linspace(0, 1, 128)[None, :]
+    profil = np.exp(-((x - 0.25) / 0.1) ** 2) + np.exp(-((x - 0.75) / 0.1) ** 2)
+    bruit = 0.5 + 0.8 * _nuages(rng, 128, 256, 40) + 0.3 * rng.random((256, 128))
+    alpha = np.where(profil * bruit > 0.62, 70 + 60 * np.clip(profil * bruit - 0.62, 0, 1), 0)
+    img = np.zeros((256, 128, 4))
+    img[..., :3] = 16
+    img[..., 3] = alpha
+    return png(Image.fromarray(img.astype("uint8"), "RGBA"))
+
+
+def fleurs():
+    """Quelques tiges fleuries (RGBA) : boutons d'or, marguerites, un peu de violet."""
+    rng = np.random.default_rng(42)
+    img = Image.new("RGBA", (512, 256), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    couleurs = [(244, 206, 40), (244, 206, 40), (244, 206, 40), (240, 240, 232), (150, 90, 170)]
+    for _ in range(26):
+        x, h = rng.uniform(20, 492), rng.uniform(90, 230)
+        haut = (x + rng.uniform(-14, 14), 256 - h)
+        d.line([(x, 256), haut], fill=(70, 110, 40, 255), width=3)
+        d.ellipse([x - 9, 256 - h * 0.45 - 4, x + 5, 256 - h * 0.45 + 4], fill=(80, 124, 48, 255))
+        r = rng.uniform(7, 12)
+        c = couleurs[int(rng.integers(len(couleurs)))]
+        d.ellipse([haut[0] - r, haut[1] - r, haut[0] + r, haut[1] + r], fill=c + (255,))
+        d.ellipse([haut[0] - r / 3, haut[1] - r / 3, haut[0] + r / 3, haut[1] + r / 3], fill=(200, 140, 20, 255))
+    return _billboard(img, (512, 256))[0]
+
+
+def spectateurs():
+    """Six silhouettes de public (RGBA, 128 px chacune) : blousons de couleurs différentes."""
+    rng = np.random.default_rng(43)
+    img = Image.new("RGBA", (768, 256), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    vestes = [(200, 40, 40), (40, 80, 170), (230, 190, 40), (230, 120, 30), (50, 130, 70), (90, 90, 96)]
+    for k, veste in enumerate(vestes):
+        x = k * 128 + 64
+        peau = (int(rng.uniform(205, 238)), int(rng.uniform(165, 195)), int(rng.uniform(140, 170)), 255)
+        d.rounded_rectangle([x - 14, 154, x - 2, 244], 4, fill=(38, 44, 60, 255))  # jambes
+        d.rounded_rectangle([x + 2, 154, x + 14, 244], 4, fill=(38, 44, 60, 255))
+        d.rectangle([x - 15, 240, x - 1, 250], fill=(30, 30, 30, 255))
+        d.rectangle([x + 1, 240, x + 15, 250], fill=(30, 30, 30, 255))
+        d.rounded_rectangle([x - 26, 62, x + 26, 164], 12, fill=veste + (255,))  # blouson
+        d.rounded_rectangle([x - 34, 70, x - 22, 140], 6, fill=tuple(int(c * 0.85) for c in veste) + (255,))
+        d.rounded_rectangle([x + 22, 70, x + 34, 140], 6, fill=tuple(int(c * 0.85) for c in veste) + (255,))
+        d.ellipse([x - 16, 20, x + 16, 58], fill=peau)
+        d.pieslice([x - 17, 16, x + 17, 50], 180, 360, fill=(int(rng.uniform(30, 120)),) * 3 + (255,))
+    return _billboard(img, (768, 256))[0]
 
 
 def paille():

@@ -2,6 +2,7 @@
 import math
 
 import numpy as np
+from scipy.ndimage import binary_closing, binary_dilation, label
 from scipy.spatial import cKDTree
 
 import textures as tex
@@ -44,9 +45,9 @@ def mur(lot, a, c, bas, haut, etages=True):
 
 def maisons(scene, monde, batiments, box, arbre_route, demi, mnt, mns):
     rng = np.random.default_rng(11)
-    mats = [scene.materiau(f"facade_{k}", tex.facade(k), ambient=0.48, diffuse=0.28) for k in range(3)]
-    pignons = [scene.materiau(f"enduit_{k}", tex.facade(k, False), ambient=0.48, diffuse=0.28) for k in range(3)]
-    mat_toit = scene.materiau("tuiles", tex.tuiles(), ambient=0.45, diffuse=0.3)
+    mats = [scene.materiau(f"facade_{k}", tex.facade(k), ambient=0.3, diffuse=0.45) for k in range(3)]
+    pignons = [scene.materiau(f"enduit_{k}", tex.facade(k, False), ambient=0.3, diffuse=0.45) for k in range(3)]
+    mat_toit = scene.materiau("tuiles", tex.tuiles(), ambient=0.3, diffuse=0.45)
     murs, aveugles = [Lot() for _ in range(3)], [Lot() for _ in range(3)]
     toit, empreintes = Lot(), []
     for b in batiments:
@@ -170,7 +171,7 @@ def chicanes(scene, monde, liste, centre, distance, demi, profil):
                 ecart -= 0.95
     a = np.array(lot.v)
     scene.maillage("1WALL", monde(a[:, 0], a[:, 1], a[:, 2]), lot.uv, lot.t,
-                   scene.materiau("paille", tex.paille(), ambient=0.5, diffuse=0.3))
+                   scene.materiau("paille", tex.paille(), ambient=0.3, diffuse=0.45))
 
 
 def portiques(scene, monde, centre, s, profil, demi, depart, arrivee):
@@ -221,6 +222,65 @@ def portiques(scene, monde, centre, s, profil, demi, depart, arrivee):
             g, dr = c - v * sens * large - u * sens * 0.14, c + v * sens * large - u * sens * 0.14
             panneau("ARCHE", [(*g, z + 4.4), (*dr, z + 4.4), (*dr, z + 5.4), (*g, z + 5.4)],
                     [(0, 1), (1, 1), (1, 0), (0, 0)], mat)
+
+
+def glissieres(scene, monde, centre, profil, devers, demi, couvert, sol, exclu=None):
+    """Glissières en acier là où le terrain plonge à côté de la route, balises blanches ailleurs."""
+    d = np.gradient(centre, axis=0)
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    droite = np.c_[d[:, 1], -d[:, 0]]
+    n = len(centre)
+    rail, bornes = Lot(), Lot()
+    cube = [(0, 1, 2), (0, 2, 3), (0, 2, 1), (0, 3, 2)]
+    L = demi + 0.9
+    hors_ouvrage = ~binary_dilation(couvert, iterations=8)
+
+    def point(i, cote, ecart):
+        q = centre[i] + droite[i] * cote * ecart
+        return q, float(profil[i] + devers[i] * cote * ecart) - 0.05
+
+    def poteau(lot, i, cote, ecart, bas, haut, largeur, uv):
+        q, z = point(i, cote, ecart)
+        c = [q + d[i] * a + droite[i] * b for a, b in ((-largeur, -largeur), (largeur, -largeur),
+                                                       (largeur, largeur), (-largeur, largeur))]
+        for k in range(4):
+            a, b = c[k], c[(k + 1) % 4]
+            lot.face([(*a, z + bas), (*b, z + bas), (*b, z + haut), (*a, z + haut)], uv, cube)
+        lot.face([(*p, z + haut) for p in c], uv, cube)
+
+    for cote in (-1, 1):
+        loin = centre + droite * cote * (demi + 5)
+        chute = (profil - sol(loin) > 2.5) & hors_ouvrage
+        chute = binary_closing(np.pad(chute, 15), iterations=10)[15:-15] & hors_ouvrage
+        if exclu is not None:
+            chute &= ~exclu[cote]
+        groupe, nb = label(chute)
+        for g in range(1, nb + 1):
+            ids = np.flatnonzero(groupe == g)
+            if len(ids) < 25:
+                chute[ids] = False
+                continue
+            ids = ids[::2]
+            for k in range(len(ids) - 1):
+                (qa, za), (qb, zb) = point(ids[k], cote, L - 0.05), point(ids[k + 1], cote, L - 0.05)
+                (ra, _), (rb, _) = point(ids[k], cote, L + 0.05), point(ids[k + 1], cote, L + 0.05)
+                rail.face([(*qa, za + 0.52), (*qb, zb + 0.52), (*qb, zb + 0.9), (*qa, za + 0.9)],
+                          [(0, 1), (1, 1), (1, 0), (0, 0)], cube)
+                rail.face([(*ra, za + 0.52), (*rb, zb + 0.52), (*rb, zb + 0.9), (*ra, za + 0.9)],
+                          [(0, 1), (1, 1), (1, 0), (0, 0)], cube)
+                rail.face([(*qa, za + 0.9), (*qb, zb + 0.9), (*rb, zb + 0.9), (*ra, za + 0.9)],
+                          [(0, 0.5)] * 4, cube)
+                if k % 2 == 0:
+                    poteau(rail, ids[k], cote, L + 0.14, -0.6, 0.9, 0.06, [(0.5, 0.5)] * 4)
+        # balises : tous les 50 m, sauf devant les glissières
+        for i in range(25, n - 5, 50):
+            if not chute[max(i - 10, 0):i + 10].any() and hors_ouvrage[i]:
+                poteau(bornes, i, cote, demi + 1.0, -0.4, 0.95, 0.055, [(0, 1), (1, 1), (1, 0), (0, 0)])
+    for lot, prefixe, mat in ((rail, "1WALL", scene.materiau("glissiere", tex.glissiere(), ambient=0.3, diffuse=0.5)),
+                              (bornes, "BALISE", scene.materiau("balise", tex.balise(), ambient=0.32, diffuse=0.5))):
+        if lot.v:
+            a = np.array(lot.v)
+            scene.maillage(prefixe, monde(a[:, 0], a[:, 1], a[:, 2]), lot.uv, lot.t, mat)
 
 
 def panneaux(scene, monde, prefixe, pts, mats):
@@ -280,7 +340,7 @@ def vegetation(scene, monde, box, arbre_route, demi, mnt, mns, sol, empreintes, 
     rng = np.random.default_rng(3)
 
     def mat(nom, image):
-        return scene.materiau(nom, image, "ksPerPixelAT", 1, 0.5, 0.22)
+        return scene.materiau(nom, image, "ksPerPixelAT", 1, 0.3, 0.4)
 
     # (ressource, part dans la forêt)
     essences = [("arbre_island_tree_01", 0.4), ("arbre_island_tree_02", 0.2),

@@ -63,7 +63,7 @@ Si le jeu ou Blender ne sont pas trouvés, indique leur emplacement avec les var
 1. **Itinéraire** : OSRM sur les données OpenStreetMap.
 2. **Relief** : modèles numériques de terrain et de surface LiDAR HD de l'IGN. Leur différence donne la hauteur de la végétation et des toits.
 3. **Route** : lissée, posée sur le terrain ; les ponts, effacés par le relief laser, sont comblés.
-4. **Décor** : maisons, arbres, broussailles, herbe.
+4. **Décor** : maisons, arbres, broussailles, herbe, tunnels et ponts ; puis des détails semés automatiquement le long de la route : marquage au sol, glissières aux bords de ravin, poteaux et fils, rochers, murets et clôtures de lacets, panneaux de virage, traces de pneus dans les épingles, public, fleurs.
 5. **Fichiers du jeu** : le modèle 3D (KN5), la ligne idéale et les caméras sont écrits directement par le programme, sans ksEditor.
 
 | Fichier | Rôle |
@@ -71,7 +71,7 @@ Si le jeu ou Blender ne sont pas trouvés, indique leur emplacement avec les var
 | `serveur.py`, `web/` | interface |
 | `maroute.py` | génération d'une piste |
 | `donnees.py` | téléchargements (IGN, OSRM) |
-| `decor.py`, `textures.py` | maisons, végétation, textures |
+| `decor.py`, `ambiance.py`, `ouvrages.py`, `textures.py` | maisons, végétation, bord de route, tunnels, textures |
 | `kn5.py`, `replay.py` | formats d'Assetto Corsa |
 | `assets.py`, `rendu_plante.py` | préparation des textures et des arbres |
 | `apercu_blender.py` | rendu de contrôle d'une piste |
@@ -83,7 +83,8 @@ Tes pistes et réglages sont rangés dans `details/` et `sorties/`, sur ton PC u
 - **France métropolitaine**, là où le LiDAR HD de l'IGN est disponible.
 - Les maisons, tunnels et ponts viennent de la BD TOPO de l'IGN : s'il en manque un dans la BD TOPO, il manquera dans la piste.
 - **30 km** au maximum. Au-delà de quelques kilomètres, la génération prend 10 à 30 minutes ou plus et la piste peut dépasser 200 Mo (environ 500 Mo pour 30 km), au risque de ramer. Prévoir 8 Go de mémoire vive et fermer les autres gros programmes.
-- Les maisons et les abords sont vraisemblables, pas identiques à la réalité.
+- Les maisons et les abords sont vraisemblables, pas identiques à la réalité : glissières, murets, poteaux, rochers, panneaux et public sont placés par règles, pas relevés sur la vraie route.
+- La brume, le ciel et la lumière viennent de ta météo CSP (Sol, Pure...), pas de la piste.
 - Pas d'adversaires IA garantis, pas de notes de copilote, pas de BeamNG ni de Richard Burns Rally.
 - Projet jeune, testé sur peu de routes et une seule configuration : les retours sont bienvenus dans les *Issues*.
 
