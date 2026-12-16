@@ -115,7 +115,7 @@ Une piste déjà créée ne change pas toute seule : ouvre-la dans **Modifier**,
 | La page ne répond plus | Vérifie que la fenêtre noire est ouverte, puis actualise la page. |
 | Le jeu rame sur une longue spéciale | Choisis un tronçon plus court, ou baisse les réglages graphiques du jeu. |
 
-Autre souci ? Ouvre une [*Issue*](https://github.com/avatarlive/MaRoute/issues) avec le message affiché dans la fenêtre noire. Retire avant ce que tu ne veux pas rendre public, comme ton nom d'utilisateur dans les chemins de fichiers ou des adresses.
+Une question ? Passe sur le [Discord](https://discord.gg/GY7eynCWUS). Autre souci ? Ouvre une [*Issue*](https://github.com/avatarlive/MaRoute/issues) avec le message affiché dans la fenêtre noire. Retire avant ce que tu ne veux pas rendre public, comme ton nom d'utilisateur dans les chemins de fichiers ou des adresses.
 
 ---
 

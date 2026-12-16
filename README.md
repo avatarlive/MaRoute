@@ -6,6 +6,8 @@ Tu cliques un départ et une arrivée sur une carte, et la piste est installée 
 
 **📖 Première fois ? Suis le [tutoriel pas à pas](TUTORIEL.md).**
 
+**💬 Une question, une piste à montrer ? Rejoins le [Discord](https://discord.gg/GY7eynCWUS).**
+
 ## Ce que ça fait
 
 - **Vrai relief** mesuré au laser (IGN LiDAR HD), pentes et dévers compris.
