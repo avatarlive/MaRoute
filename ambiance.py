@@ -151,7 +151,7 @@ def _icosphere():
     return v, faces
 
 
-def rochers(scene, monde, centre, droite, demi, couvert, sol, graine=5):
+def rochers(scene, monde, centre, droite, demi, couvert, sol, arbre_route, graine=5):
     """Blocs de rocher semés sur les talus, plus nombreux là où le terrain est raide."""
     rng = np.random.default_rng(graine)
     n = len(centre)
@@ -177,7 +177,9 @@ def rochers(scene, monde, centre, droite, demi, couvert, sol, graine=5):
     garde = rng.random(len(k)) < np.where(raide > 0.3, 0.9, 0.3)
     pos, tri, uv, proches = [], [], [], []
     for j in np.flatnonzero(garde):
-        taille = float(np.clip(rng.lognormal(-0.3, 0.55), 0.3, 2.2))
+        taille = float(np.clip(rng.lognormal(-0.3, 0.55), 0.3, 1.6))
+        if arbre_route.query(q0[j])[0] < demi + 1.3 * taille + 1.2:  # bloc entier à l'écart de toute chaussée
+            continue
         echelle = np.array([taille, taille * rng.uniform(0.5, 0.9), taille * rng.uniform(0.7, 1.2)])
         p = base * rng.uniform(0.8, 1.2, (len(base), 1)) * echelle
         a = rng.uniform(0, 2 * np.pi)

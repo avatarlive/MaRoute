@@ -54,7 +54,6 @@ AC = trouver_assetto()
 MARGE = 160          # mètres de paysage autour de la route
 ELAN, FREINAGE = 30, 60  # route ajoutée avant le départ et après l'arrivée
 LONGUEUR_MAX = 30000
-LISSAGE_ROUTE = 2.0  # mètres ; 5 aplatissait toutes les bosses
 DEVERS = 0.03
 PERIODE = 12  # longueur de la texture de chaussée, en mètres
 BOMBE = 0.04  # le milieu de la chaussée est 4 cm au-dessus des bords
@@ -81,9 +80,14 @@ def resample(p, pas):
     return np.c_[np.interp(t, s, p[:, 0]), np.interp(t, s, p[:, 1])], t
 
 
+DECOR_DE_BORD = ("cloture", "parapet", "glissiere", "balise", "poteau", "panneau_virage", "public", "bordure",
+                 "muret", "roche")
+
+
 class Scene:
     def __init__(self):
         self.textures, self.materials, self.meshes, self.compte = {}, [], [], {}
+        self.chaussee = None  # (arbre des points de l'axe dans le repère du jeu, demi-largeur)
 
     def materiau(self, nom, image, shader="ksPerPixel", tested=0, ambient=0.26, diffuse=0.5, emissif=0):
         self.textures[nom + ".png"] = image
@@ -95,6 +99,11 @@ class Scene:
     def maillage(self, prefixe, pos, uv, tri, mat, normales=None):
         """Découpe en blocs de moins de 65 536 sommets."""
         pos, uv, tri = np.asarray(pos, float), np.asarray(uv, float), np.asarray(tri, int)
+        # rien de posé au bord ne doit déborder sur la route, y compris sur le lacet voisin
+        if self.chaussee and self.materials[mat]["name"].startswith(DECOR_DE_BORD):
+            arbre, demi = self.chaussee
+            dedans = arbre.query(pos[:, [0, 2]])[0] < demi - 0.05
+            tri = tri[~dedans[tri].any(1)]
         if not len(tri):
             return
         n = normales_sommets(pos, tri) if normales is None else normales
@@ -179,7 +188,7 @@ def generer(ident, dire=print):
         vide = binary_dilation(vide, iterations=4)
         altitude = np.interp(s, s[~vide], altitude[~vide])
     altitude = ouvrages.lisser_impossible(altitude, s)
-    profil = gaussian_filter1d(altitude, LISSAGE_ROUTE, mode="nearest")  # assez pour le bruit, pas pour les crêtes
+    profil = ouvrages.profil_route(altitude)
     # dévers : la chaussée penche vers l'intérieur des virages (3 % au plus), pas dans les tunnels
     cap = np.unwrap(np.arctan2(*np.gradient(centre, axis=0).T[::-1]))
     devers = gaussian_filter1d(np.clip(np.gradient(cap) / np.maximum(np.gradient(s), 1e-6) * 45, -DEVERS, DEVERS), 6.0)
@@ -204,6 +213,7 @@ def generer(ident, dire=print):
 
     dire("3/6 route et terrain")
     scene = Scene()
+    scene.chaussee = (cKDTree(monde(centre[:, 0], centre[:, 1], profil)[:, [0, 2]]), demi)
     d = np.gradient(centre, axis=0)
     d /= np.linalg.norm(d, axis=1, keepdims=True)
     droite = np.c_[d[:, 1], -d[:, 0]]
@@ -308,7 +318,7 @@ def generer(ident, dire=print):
     decor.glissieres(scene, monde, centre, profil, devers, demi, couvert, sol, pose)
     ambiance.cloture(scene, monde, centre, d, droite, demi, couvert, sol, profil, kappa, serre)
     ambiance.poteaux(scene, monde, centre, d, droite, demi, couvert, sol)
-    ambiance.rochers(scene, monde, centre, droite, demi, couvert, sol)
+    ambiance.rochers(scene, monde, centre, droite, demi, couvert, sol, arbre_route)
     ambiance.panneaux_virage(scene, monde, centre, d, droite, demi, couvert, sol, kappa, serre)
     ambiance.marques_pneus(scene, monde, centre, droite, profil, devers, demi, couvert, kappa, serre)
     ambiance.bordures(scene, monde, centre, droite, profil, devers, demi, couvert, kappa, serre)

@@ -1,6 +1,8 @@
 """Tunnels et ponts : là, le relief laser ne donne pas l'altitude de la route."""
 import numpy as np
 from scipy.ndimage import binary_closing, binary_dilation, gaussian_filter1d, label
+from scipy.sparse import diags
+from scipy.sparse.linalg import spsolve
 from scipy.spatial import cKDTree
 
 import textures as tex
@@ -61,6 +63,26 @@ def lisser_impossible(altitude, s):
             break
         altitude = np.interp(s, s[~faux], altitude[~faux])
     return altitude
+
+
+def profil_route(altitude, bosse=0.005, creux=0.009):
+    """Profil en long roulable : suit le relief (lissage de Whittaker), mais aucune crête plus sèche que
+    `bosse` (1/m, la voiture ne décolle pas avant 150 km/h environ) ni creux plus sec que `creux`.
+    Les points isolés (fossé, talus pris pour la route) pèsent peu."""
+    n = len(altitude)
+    d2 = diags([1.0, -2.0, 1.0], [0, 1, 2], shape=(n - 2, n))
+    raideur = np.full(n - 2, 300.0)
+    poids = np.ones(n)
+    for tour in range(120):
+        z = spsolve((diags(poids) + d2.T @ diags(raideur) @ d2).tocsc(), poids * altitude)
+        if tour < 4:
+            poids = 1 / (1 + ((altitude - z) / 0.6) ** 2)
+        c = np.diff(z, 2)
+        sec = (c < -bosse) | (c > creux)
+        if not sec.any():
+            break
+        raideur[binary_dilation(sec, iterations=8)] *= 1.8
+    return z
 
 
 def construire(scene, monde, couvert, centre, profil, demi):
