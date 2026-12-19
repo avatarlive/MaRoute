@@ -4,7 +4,7 @@ import numpy as np
 from scipy.ndimage import binary_dilation, gaussian_filter1d, label
 
 import textures as tex
-from decor import Lot
+from geometrie import Lot
 
 CUBE = [(0, 1, 2), (0, 2, 3), (0, 2, 1), (0, 3, 2)]
 RAYON_SERRE = 45.0  # un virage plus serré que cela est un lacet
@@ -34,7 +34,7 @@ def virages(centre, s, couvert):
     return kappa, serre
 
 
-def parapets(scene, monde, centre, droite, profil, devers, demi, couvert, sol, kappa, serre):
+def parapets(scene, monde, centre, droite, profil, devers, demi, couvert, sol, kappa, serre, solides):
     """Muret de pierre à l'extérieur des lacets quand le terrain plonge. Renvoie où il est posé, par côté."""
     n = len(centre)
     pose = {-1: np.zeros(n, bool), 1: np.zeros(n, bool)}
@@ -52,6 +52,7 @@ def parapets(scene, monde, centre, droite, profil, devers, demi, couvert, sol, k
             dos = centre[ids] + droite[ids] * cote * (demi + 1.0)
             z = profil[ids] + devers[ids] * cote * (demi + 0.75) - 0.15
             haut = 0.85
+            solides.ligne(pied, z, -0.8, haut, centre[ids])
             for k in range(len(ids) - 1):
                 u0, u1 = k / 2, (k + 1) / 2
                 for a, b in ((pied, pied), (dos, dos)):
@@ -60,7 +61,7 @@ def parapets(scene, monde, centre, droite, profil, devers, demi, couvert, sol, k
                 lot.face([(*pied[k], z[k] + haut), (*pied[k + 1], z[k + 1] + haut),
                           (*dos[k + 1], z[k + 1] + haut), (*dos[k], z[k] + haut)],
                          [(u0, 0), (u1, 0), (u1, 0.2), (u0, 0.2)], CUBE)
-    vers_scene(scene, monde, "1WALL", lot, scene.materiau("parapet", tex.pierre(), ambient=0.3, diffuse=0.5))
+    vers_scene(scene, monde, "PARAPET", lot, scene.materiau("parapet", tex.pierre(), ambient=0.3, diffuse=0.5))
     return pose
 
 
@@ -88,7 +89,7 @@ def cloture(scene, monde, centre, d, droite, demi, couvert, sol, profil, kappa, 
                 if k % 3 == 0:
                     boite(lot, q[k], d[ids[k]], droite[ids[k]], 0.07, 0.07, z[k] - 0.4, z[k] + 1.25,
                           ((0, 1), (1, 1), (1, 0), (0, 0)))
-    vers_scene(scene, monde, "1WALL", lot, scene.materiau("cloture", tex.bois(), ambient=0.3, diffuse=0.5))
+    vers_scene(scene, monde, "CLOTURE", lot, scene.materiau("cloture", tex.bois(), ambient=0.3, diffuse=0.5))
 
 
 def poteaux(scene, monde, centre, d, droite, demi, couvert, sol):
@@ -119,7 +120,7 @@ def poteaux(scene, monde, centre, d, droite, demi, couvert, sol):
                     fils.face([(*(a - lat), zz[k]), (*(b - lat), zz[k + 1]), (*(b + lat), zz[k + 1]), (*(a + lat), zz[k])],
                               [(0, 0), (1, 0), (1, 1), (0, 1)], CUBE)
         precedent = attaches
-    vers_scene(scene, monde, "1WALL", bois, scene.materiau("poteau_bois", tex.bois(), ambient=0.3, diffuse=0.5))
+    vers_scene(scene, monde, "POTEAU", bois, scene.materiau("poteau_bois", tex.bois(), ambient=0.3, diffuse=0.5))
     vers_scene(scene, monde, "FIL", fils, scene.materiau("fil", tex.uni((28, 28, 30)), ambient=0.3, diffuse=0.4))
 
 
@@ -175,7 +176,7 @@ def rochers(scene, monde, centre, droite, demi, couvert, sol, arbre_route, grain
     z0, z1 = sol(q0), sol(q1)
     raide = np.abs(z1 - z0) / 2.5
     garde = rng.random(len(k)) < np.where(raide > 0.3, 0.9, 0.3)
-    pos, tri, uv, proches = [], [], [], []
+    pos, tri, uv = [], [], []
     for j in np.flatnonzero(garde):
         taille = float(np.clip(rng.lognormal(-0.3, 0.55), 0.3, 1.6))
         if arbre_route.query(q0[j])[0] < demi + 1.3 * taille + 1.2:  # bloc entier à l'écart de toute chaussée
@@ -189,16 +190,12 @@ def rochers(scene, monde, centre, droite, demi, couvert, sol, arbre_route, grain
         pos.append(w)
         uv.append(np.c_[x, y] / 1.5)
         tri.append(faces + sum(len(p_) for p_ in pos[:-1]))
-        proches.append(lat[j] < demi + 9)
     if not pos:
         return
     # le point (x, n, altitude) passe à (x, altitude, -n) : même orientation
     P, UV, T = np.vstack(pos), np.vstack(uv), np.vstack(tri)
-    sol_proche = np.repeat(proches, len(base))
     mat = scene.materiau("roche", tex.roche(), ambient=0.3, diffuse=0.5)
-    for prefixe, garde_p in (("1WALL", sol_proche), ("ROCHE", ~sol_proche)):
-        ok = garde_p[T[:, 0]]
-        scene.maillage(prefixe, monde(P[:, 0], P[:, 1], P[:, 2]), UV, T[ok], mat)
+    scene.maillage("ROCHE", monde(P[:, 0], P[:, 1], P[:, 2]), UV, T, mat)
 
 
 def panneaux_virage(scene, monde, centre, d, droite, demi, couvert, sol, kappa, serre):
@@ -221,7 +218,7 @@ def panneaux_virage(scene, monde, centre, d, droite, demi, couvert, sol, kappa, 
         a, b = c - droite[i] * 0.5 - d[i] * 0.04, c + droite[i] * 0.5 - d[i] * 0.04
         plaques[gauche].face([(*a, z + 1.6), (*b, z + 1.6), (*b, z + 2.6), (*a, z + 2.6)],
                              [(0, 1), (1, 1), (1, 0), (0, 0)], CUBE)
-    vers_scene(scene, monde, "1WALL", poteaux_, scene.materiau("poteau_metal", tex.uni((150, 152, 150)),
+    vers_scene(scene, monde, "POTEAU", poteaux_, scene.materiau("poteau_metal", tex.uni((150, 152, 150)),
                                                               ambient=0.3, diffuse=0.5))
     for gauche, lot in plaques.items():
         mat = scene.materiau(f"panneau_virage_{int(gauche)}", tex.panneau_virage(gauche), "ksPerPixelAT", 1, 0.4, 0.4)

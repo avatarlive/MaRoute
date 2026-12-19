@@ -340,6 +340,19 @@ def spectateurs():
     return _billboard(img, (768, 256))[0]
 
 
+def ecorce():
+    rng = np.random.default_rng(51)
+    a = np.array([74, 58, 44]) + rng.normal(0, 12, (1, 64, 1)) + rng.normal(0, 6, (128, 64, 1))
+    return png(_image(a))
+
+
+def feuillage(png_arbre):
+    """Un paquet de feuilles : le haut du houppier de la photo de l'arbre."""
+    img = Image.open(io.BytesIO(png_arbre)).convert("RGBA")
+    w, h = img.size
+    return png(img.crop((int(w * 0.18), int(h * 0.04), int(w * 0.82), int(h * 0.5))))
+
+
 def paille():
     rng = np.random.default_rng(9)
     img = _image(np.array([188, 156, 82]) + rng.normal(0, 18, (256, 256, 1)))

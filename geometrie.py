@@ -66,3 +66,14 @@ def quadrillage(xs, ys, arbre_route, dmax, bloc=400):
                 continue
             gx, gy = np.meshgrid(x, y)
             yield np.c_[gx.ravel(), gy.ravel()]
+
+
+class Lot:
+    def __init__(self):
+        self.v, self.uv, self.t = [], [], []
+
+    def face(self, pts, uv, tri):
+        k = len(self.v)
+        self.v += pts
+        self.uv += uv
+        self.t += [tuple(k + i for i in t) for t in tri]

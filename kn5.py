@@ -92,7 +92,7 @@ def _s(text):
 
 
 def write(path, textures, materials, meshes, dummies):
-    """textures : {nom: octets} ; materials : [dict] ; meshes : [(nom, VERTEX, indices, matériau)]
+    """textures : {nom: octets} ; materials : [dict] ; meshes : [(nom, VERTEX, indices, matériau[, visible])]
     dummies : [(nom, matrice 4x4)]"""
     out = [b"sc6969", struct.pack("<ii", 5, len(textures))]
     for name, data in textures.items():
@@ -112,13 +112,14 @@ def write(path, textures, materials, meshes, dummies):
                 + np.asarray(matrix, "<f4").tobytes())
 
     out.append(base("BlenderRoot", identity, len(meshes) + len(dummies)))
-    for name, vertices, indices, material in meshes:
+    for name, vertices, indices, material, *reste in meshes:
+        visible = reste[0] if reste else True
         assert len(vertices) <= 65535, name
         pos = vertices["p"]
         center = (pos.min(0) + pos.max(0)) / 2
         radius = float(np.linalg.norm(pos - center, axis=1).max())
         out += [struct.pack("<i", 2), _s(name), struct.pack("<iB", 0, 1),
-                struct.pack("<BBB", 1, 1, 0),
+                struct.pack("<BBB", int(visible), int(visible), 0),
                 struct.pack("<i", len(vertices)), vertices.tobytes(),
                 struct.pack("<i", len(indices)), np.asarray(indices, "<u2").tobytes(),
                 struct.pack("<iiff", material, 0, 0.0, 0.0),

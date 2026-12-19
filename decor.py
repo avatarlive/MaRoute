@@ -5,8 +5,9 @@ import numpy as np
 from scipy.ndimage import binary_closing, binary_dilation, label
 from scipy.spatial import cKDTree
 
+import arbres as arbres_3d
 import textures as tex
-from geometrie import dans_polygone, oreilles, vers_le_haut, quadrillage
+from geometrie import Lot, dans_polygone, oreilles, vers_le_haut, quadrillage
 
 
 def rectangle(poly):
@@ -24,17 +25,6 @@ def rectangle(poly):
     return meilleur[1:]
 
 
-class Lot:
-    def __init__(self):
-        self.v, self.uv, self.t = [], [], []
-
-    def face(self, pts, uv, tri):
-        k = len(self.v)
-        self.v += pts
-        self.uv += uv
-        self.t += [tuple(k + i for i in t) for t in tri]
-
-
 def mur(lot, a, c, bas, haut, etages=True):
     l = np.linalg.norm(c - a)
     n = max(1, round(l / 4)) if l > 2.2 else l / 4
@@ -43,7 +33,7 @@ def mur(lot, a, c, bas, haut, etages=True):
              [(0, h), (n, h), (n, 0), (0, 0)], [(0, 1, 2), (0, 2, 3)])
 
 
-def maisons(scene, monde, batiments, box, arbre_route, demi, mnt, mns):
+def maisons(scene, monde, batiments, box, arbre_route, demi, mnt, mns, solides):
     rng = np.random.default_rng(11)
     mats = [scene.materiau(f"facade_{k}", tex.facade(k), ambient=0.3, diffuse=0.45) for k in range(3)]
     pignons = [scene.materiau(f"enduit_{k}", tex.facade(k, False), ambient=0.3, diffuse=0.45) for k in range(3)]
@@ -74,6 +64,7 @@ def maisons(scene, monde, batiments, box, arbre_route, demi, mnt, mns):
             faite = min(w / 2 * 0.45, 2.6)
             egout = base + max(2.7, haut - faite / 2)
             sommet = egout + faite
+            solides.prisme(coins, base - 0.5, egout)
             for k in range(4):
                 a, z = coins[k], coins[(k + 1) % 4]
                 mur(murs[sorte], a, z, base - 0.4, egout)
@@ -93,6 +84,8 @@ def maisons(scene, monde, batiments, box, arbre_route, demi, mnt, mns):
                           [(0, rampant / 2), ((l + 2 * bord) / 2, rampant / 2), ((l + 2 * bord) / 2, 0), (0, 0)],
                           [(0, 1, 2), (0, 2, 3)])
         else:
+            if arbre_route.query(coins)[0].min() > demi + 0.8:
+                solides.prisme(coins, base - 0.5, base + haut)
             for a, z in zip(poly, np.roll(poly, -1, axis=0)):
                 mur(murs[sorte], a, z, base - 0.4, base + haut)
             toit.face([(p[0], p[1], base + haut) for p in poly], [(p[0] / 2 % 500, p[1] / 2 % 500) for p in poly],
@@ -101,7 +94,7 @@ def maisons(scene, monde, batiments, box, arbre_route, demi, mnt, mns):
         for lot, mat in zip(lots, materiaux):
             if lot.v:
                 a = np.array(lot.v)
-                scene.maillage("1WALL", monde(a[:, 0], a[:, 1], a[:, 2]), lot.uv, lot.t, mat)
+                scene.maillage("MAISON", monde(a[:, 0], a[:, 1], a[:, 2]), lot.uv, lot.t, mat)
     if toit.v:
         a = np.array(toit.v)
         pos = monde(a[:, 0], a[:, 1], a[:, 2])
@@ -109,7 +102,7 @@ def maisons(scene, monde, batiments, box, arbre_route, demi, mnt, mns):
     return empreintes
 
 
-def murets(scene, monde, liste, centre, distance, demi, arbre_route, sol, couvert):
+def murets(scene, monde, liste, centre, distance, demi, arbre_route, sol, couvert, solides):
     """Murets en bord de chaussée, d'après la fiche de détails de la piste."""
     if not liste:
         return
@@ -131,6 +124,7 @@ def murets(scene, monde, liste, centre, distance, demi, arbre_route, sol, couver
             if not (libre[k] and libre[k + 1]):
                 continue
             u0, u1 = k / 2, (k + 1) / 2
+            solides.ligne(pied[k:k + 2], z[k:k + 2], -0.5, haut, centre[ids][k:k + 2])
             for a, b, za, zb in ((pied, pied, 0, 1), (dos, dos, 0, 1)):
                 lot.face([(*a[k], z[k]), (*b[k + 1], z[k + 1]), (*b[k + 1], z[k + 1] + haut), (*a[k], z[k] + haut)],
                          [(u0, haut / 2), (u1, haut / 2), (u1, 0), (u0, 0)],
@@ -141,10 +135,10 @@ def murets(scene, monde, liste, centre, distance, demi, arbre_route, sol, couver
     for nom, lot in lots.items():
         if lot.v:
             a = np.array(lot.v)
-            scene.maillage("1WALL", monde(a[:, 0], a[:, 1], a[:, 2]), lot.uv, lot.t, mats[nom])
+            scene.maillage("MURET", monde(a[:, 0], a[:, 1], a[:, 2]), lot.uv, lot.t, mats[nom])
 
 
-def chicanes(scene, monde, liste, centre, distance, demi, profil):
+def chicanes(scene, monde, liste, centre, distance, demi, profil, solides):
     """Portes de bottes de paille alternées : on passe en slalom."""
     if not liste:
         return
@@ -162,6 +156,7 @@ def chicanes(scene, monde, liste, centre, distance, demi, profil):
                 m = centre[i] + v * ecart
                 coins = [m + u * a + v * b for a, b in ((-0.3, -0.45), (0.3, -0.45), (0.3, 0.45), (-0.3, 0.45))]
                 z = float(profil[i]) - 0.02
+                solides.prisme(coins, z - 0.05, z + 0.8)
                 for k in range(4):
                     a, b = coins[k], coins[(k + 1) % 4]
                     lot.face([(*a, z), (*b, z), (*b, z + 0.8), (*a, z + 0.8)],
@@ -170,11 +165,11 @@ def chicanes(scene, monde, liste, centre, distance, demi, profil):
                          [(0, 1, 2), (0, 2, 3), (0, 2, 1), (0, 3, 2)])
                 ecart -= 0.95
     a = np.array(lot.v)
-    scene.maillage("1WALL", monde(a[:, 0], a[:, 1], a[:, 2]), lot.uv, lot.t,
+    scene.maillage("PAILLE", monde(a[:, 0], a[:, 1], a[:, 2]), lot.uv, lot.t,
                    scene.materiau("paille", tex.paille(), ambient=0.3, diffuse=0.45))
 
 
-def portiques(scene, monde, centre, s, profil, demi, depart, arrivee):
+def portiques(scene, monde, centre, s, profil, demi, depart, arrivee, solides):
     """Ligne en damier et arche au départ et à l'arrivée. depart, arrivee : abscisses le long de l'axe."""
     d = np.gradient(centre, axis=0)
     d /= np.linalg.norm(d, axis=1, keepdims=True)
@@ -211,9 +206,10 @@ def portiques(scene, monde, centre, s, profil, demi, depart, arrivee):
         for cote in (-1, 1):
             m = c + v * cote * large
             carre = [m + u * a + v * b for a, b in ((-0.12, -0.12), (0.12, -0.12), (0.12, 0.12), (-0.12, 0.12))]
+            solides.prisme(carre, z - 0.4, z + 5.4)
             for k in range(4):
                 p0, p1 = carre[k], carre[(k + 1) % 4]
-                panneau("1WALL", [(*p0, z - 0.4), (*p1, z - 0.4), (*p1, z + 5.4), (*p0, z + 5.4)],
+                panneau("ARCHE", [(*p0, z - 0.4), (*p1, z - 0.4), (*p1, z + 5.4), (*p0, z + 5.4)],
                         [(0, 4), (0.12, 4), (0.12, 0), (0, 0)], poteau)
         # banderole : une face par sens, pour que le texte se lise toujours à l'endroit
         mat = scene.materiau(f"banderole_{couleur[0]}", tex.banderole(texte, couleur), ambient=0.55,
@@ -224,7 +220,7 @@ def portiques(scene, monde, centre, s, profil, demi, depart, arrivee):
                     [(0, 1), (1, 1), (1, 0), (0, 0)], mat)
 
 
-def glissieres(scene, monde, centre, profil, devers, demi, couvert, sol, exclu=None):
+def glissieres(scene, monde, centre, profil, devers, demi, couvert, sol, exclu, solides):
     """Glissières en acier là où le terrain plonge à côté de la route, balises blanches ailleurs."""
     d = np.gradient(centre, axis=0)
     d /= np.linalg.norm(d, axis=1, keepdims=True)
@@ -261,6 +257,8 @@ def glissieres(scene, monde, centre, profil, devers, demi, couvert, sol, exclu=N
                 chute[ids] = False
                 continue
             ids = ids[::2]
+            ligne = [point(i, cote, L - 0.05) for i in ids]
+            solides.ligne(np.array([q for q, _ in ligne]), np.array([z for _, z in ligne]), -0.8, 1.1, centre[ids])
             for k in range(len(ids) - 1):
                 (qa, za), (qb, zb) = point(ids[k], cote, L - 0.05), point(ids[k + 1], cote, L - 0.05)
                 (ra, _), (rb, _) = point(ids[k], cote, L + 0.05), point(ids[k + 1], cote, L + 0.05)
@@ -276,7 +274,7 @@ def glissieres(scene, monde, centre, profil, devers, demi, couvert, sol, exclu=N
         for i in range(25, n - 5, 50):
             if not chute[max(i - 10, 0):i + 10].any() and hors_ouvrage[i]:
                 poteau(bornes, i, cote, demi + 1.0, -0.4, 0.95, 0.055, [(0, 1), (1, 1), (1, 0), (0, 0)])
-    for lot, prefixe, mat in ((rail, "1WALL", scene.materiau("glissiere", tex.glissiere(), ambient=0.3, diffuse=0.5)),
+    for lot, prefixe, mat in ((rail, "GLISSIERE", scene.materiau("glissiere", tex.glissiere(), ambient=0.3, diffuse=0.5)),
                               (bornes, "BALISE", scene.materiau("balise", tex.balise(), ambient=0.32, diffuse=0.5))):
         if lot.v:
             a = np.array(lot.v)
@@ -376,6 +374,13 @@ def vegetation(scene, monde, box, arbre_route, demi, mnt, mns, sol, empreintes, 
             h_ = float(np.clip(h_ * rng.uniform(0.9, 1.2), 3, 20))
             w = float(np.clip(h_ * ratios[k], pas * 1.25, pas * 2.2))
             arbres.append((x, n, z_, w, h_, k))
+    # le long de la route : de vrais arbres en volume ; plus loin, des plans croisés
+    if arbres:
+        pts = np.array([(a[0], a[1]) for a in arbres])
+        proche = arbre_route.query(pts)[0] < demi + 6
+        arbres_3d.arbres_3d(scene, monde, [a for a, p in zip(arbres, proche) if p], [img for img, _ in images],
+                            [n == "arbre_fir_sapling_medium" for n, _ in essences])
+        arbres = [a for a, p in zip(arbres, proche) if not p]
     panneaux(scene, monde, "ARBRE", arbres, mats)
 
     # broussailles : végétation basse mesurée au LiDAR, plus le pied des arbres en lisière

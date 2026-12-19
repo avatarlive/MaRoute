@@ -19,6 +19,7 @@ from scipy.ndimage import binary_dilation, gaussian_filter1d, grey_closing
 from scipy.spatial import Delaunay, cKDTree
 
 import ambiance
+import collision
 import decor
 import donnees
 import kn5
@@ -96,7 +97,7 @@ class Scene:
             ksAlphaRef=0.5 if tested else 0)))
         return len(self.materials) - 1
 
-    def maillage(self, prefixe, pos, uv, tri, mat, normales=None):
+    def maillage(self, prefixe, pos, uv, tri, mat, normales=None, visible=True):
         """Découpe en blocs de moins de 65 536 sommets."""
         pos, uv, tri = np.asarray(pos, float), np.asarray(uv, float), np.asarray(tri, int)
         # rien de posé au bord ne doit déborder sur la route, y compris sur le lacet voisin
@@ -113,7 +114,7 @@ class Scene:
             v = np.zeros(len(ids), kn5.VERTEX)
             v["p"], v["n"], v["uv"], v["t"] = pos[ids], n[ids], uv[ids], (1, 0, 0)
             i = self.compte[prefixe] = self.compte.get(prefixe, 0) + 1
-            self.meshes.append((f"{prefixe}_{i}", v, local.reshape(-1), mat))
+            self.meshes.append((f"{prefixe}_{i}", v, local.reshape(-1), mat, visible))
 
 
 def axe_brut(trace):
@@ -213,6 +214,7 @@ def generer(ident, dire=print):
 
     dire("3/6 route et terrain")
     scene = Scene()
+    solides = collision.Solides()
     scene.chaussee = (cKDTree(monde(centre[:, 0], centre[:, 1], profil)[:, [0, 2]]), demi)
     d = np.gradient(centre, axis=0)
     d /= np.linalg.norm(d, axis=1, keepdims=True)
@@ -309,13 +311,13 @@ def generer(ident, dire=print):
         print("  maisons :", e)
         bats, alerte = [], alerte + " ATTENTION : l'IGN ne répond pas, piste sans maisons. Régénère plus tard."
     proches = [b for b in bats if arbre_route.query(b)[0].min() < marge_paysage - 20]
-    empreintes = decor.maisons(scene, monde, proches, box, arbre_route, demi, mnt, mns)
-    decor.murets(scene, monde, details.get("murs", []), centre, distance, demi, arbre_route, sol, couvert)
-    decor.chicanes(scene, monde, details.get("chicanes", []), centre, distance, demi, profil)
-    ouvrages.construire(scene, monde, couvert, centre, profil, demi)
+    empreintes = decor.maisons(scene, monde, proches, box, arbre_route, demi, mnt, mns, solides)
+    decor.murets(scene, monde, details.get("murs", []), centre, distance, demi, arbre_route, sol, couvert, solides)
+    decor.chicanes(scene, monde, details.get("chicanes", []), centre, distance, demi, profil, solides)
+    ouvrages.construire(scene, monde, couvert, centre, profil, demi, solides)
     kappa, serre = ambiance.virages(centre, s, couvert)
-    pose = ambiance.parapets(scene, monde, centre, droite, profil, devers, demi, couvert, sol, kappa, serre)
-    decor.glissieres(scene, monde, centre, profil, devers, demi, couvert, sol, pose)
+    pose = ambiance.parapets(scene, monde, centre, droite, profil, devers, demi, couvert, sol, kappa, serre, solides)
+    decor.glissieres(scene, monde, centre, profil, devers, demi, couvert, sol, pose, solides)
     ambiance.cloture(scene, monde, centre, d, droite, demi, couvert, sol, profil, kappa, serre)
     ambiance.poteaux(scene, monde, centre, d, droite, demi, couvert, sol)
     ambiance.rochers(scene, monde, centre, droite, demi, couvert, sol, arbre_route)
@@ -324,11 +326,13 @@ def generer(ident, dire=print):
     ambiance.bordures(scene, monde, centre, droite, profil, devers, demi, couvert, kappa, serre)
     ambiance.spectateurs(scene, monde, centre, s, d, droite, demi, couvert, sol, kappa, serre, ELAN, s[-1] - FREINAGE)
     ambiance.fleurs(scene, monde, centre, droite, demi, couvert, sol)
-    decor.portiques(scene, monde, centre, s, profil, demi, ELAN, s[-1] - FREINAGE)
+    decor.portiques(scene, monde, centre, s, profil, demi, ELAN, s[-1] - FREINAGE, solides)
 
     dire("5/6 végétation (hauteurs mesurées au LiDAR)")
     decor.vegetation(scene, monde, box, arbre_route, demi, mnt, mns, sol, empreintes, centre,
                      distance, details.get("sans_arbres", []), marge_paysage)
+
+    solides.ecrire(scene, monde)
 
     dire("6/6 écriture de la piste")
 
