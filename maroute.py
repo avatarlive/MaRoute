@@ -25,6 +25,7 @@ import donnees
 import kn5
 import ouvrages
 import replay
+import revetement
 import textures as tex
 from geometrie import normales_sommets, quadrillage, vers_le_haut
 
@@ -57,6 +58,9 @@ ELAN, FREINAGE = 30, 60  # route ajoutée avant le départ et après l'arrivée
 LONGUEUR_MAX = 30000
 DEVERS = 0.03
 PERIODE = 12  # longueur de la texture de chaussée, en mètres
+FOSSE = 0.35  # profondeur du fossé, côté talus
+# écarts au bord de la chaussée : début, fond, fond, fin du fossé
+PROFIL_FOSSE = (0.25, 0.85, 1.25, 1.85)
 BOMBE = 0.04  # le milieu de la chaussée est 4 cm au-dessus des bords
 
 
@@ -199,15 +203,29 @@ def generer(ident, dire=print):
         x = np.clip((distance - r) / 2.0, -1, 1)
         profil = profil + 0.07 * np.cos(x * math.pi / 2) ** 2
 
+    normale = np.gradient(centre, axis=0)
+    normale /= np.linalg.norm(normale, axis=1, keepdims=True)
+    normale = np.c_[normale[:, 1], -normale[:, 0]]  # vers la droite
+    # un fossé là où le terrain ne descend pas (côté talus ou champ) ; jamais côté ravin, sur un pont ou en tunnel
+    fosses = {}
+    for cote in (-1, 1):
+        dehors = centre + normale * cote * (demi + 3)
+        au_loin = centre + normale * cote * (demi + 5)
+        libre = ((mnt(dehors[:, 0], dehors[:, 1]) > profil - 0.5) & (mnt(au_loin[:, 0], au_loin[:, 1]) > profil - 2)
+                 & ~couvert & ~pont)
+        fosses[cote] = np.clip(gaussian_filter1d(libre.astype(float), 4.0), 0, 1)
+
     def sol(q):
         """Altitude du terrain, raccordée à la route sur quelques mètres."""
         d, i = arbre_route.query(q)
-        t = np.clip((d - demi - 0.6) / 4.0, 0, 1)
+        fos = np.where(((q - centre[i]) * droite[i]).sum(1) > 0, fosses[1][i], fosses[-1][i])
+        t = np.clip((d - demi - 0.6 - 1.25 * fos) / 4.0, 0, 1)
         t = t * t * (3 - 2 * t)
         naturel = mnt(q[:, 0], q[:, 1])
         lateral = np.clip(((q - centre[i]) * droite[i]).sum(1), -demi, demi)
         route = profil[i] + devers[i] * lateral
         h = (1 - t) * (route - 0.03 * np.clip((d - demi) / 0.6, 0, 1)) + t * naturel
+        h = h - FOSSE * fos * np.interp(d - demi, PROFIL_FOSSE, (0, 1, 1, 0), left=0, right=0)
         # au-dessus d'un tunnel la montagne reste en place, assez haute pour ne pas traverser la voûte
         dessus = np.where(d < demi + 1.5, np.maximum(naturel, profil[i] + ouvrages.VOUTE), naturel)
         return np.where(couvert[i], dessus, h)
@@ -222,10 +240,17 @@ def generer(ident, dire=print):
     # profil en travers : bombé (l'eau s'écoule vers les bords), plus le dévers dans les virages
     largeurs = (-1, -0.5, 0, 0.5, 1)
     bords = [centre + droite * demi * t for t in largeurs]
-    pos = np.vstack([monde(b[:, 0], b[:, 1], profil + devers * t * demi + BOMBE * (1 - t * t))
-                     for t, b in zip(largeurs, bords)])
+    etat = revetement.Revetement(s[-1], float(details.get("deformations", 1.0)))
+    # la chaussée a un point tous les 50 cm, pour que les bosses courtes existent
     m = len(centre)
-    uv = np.vstack([np.c_[np.full(m, (t + 1) / 2), s / PERIODE] for t in largeurs])
+    sf = np.linspace(0, s[-1], 2 * (m - 1) + 1)
+    fin_ = lambda v: np.interp(sf, s, v)
+    axe_f, droite_f = (np.c_[fin_(v[:, 0]), fin_(v[:, 1])] for v in (centre, droite))
+    mf = len(sf)
+    pos = np.vstack([monde(*(axe_f + droite_f * demi * t).T,
+                           fin_(profil) + fin_(devers) * t * demi + BOMBE * (1 - t * t) + etat(sf, t))
+                     for t in largeurs])
+    uv = np.vstack([np.c_[np.full(mf, (t + 1) / 2), sf / PERIODE] for t in largeurs])
     rives = details.get("rives_blanches", largeur >= 5.5)
     axe = details.get("ligne_centrale", largeur >= 4.8)
     neuf = details.get("asphalte_neuf_depuis", 1e9)
@@ -233,10 +258,10 @@ def generer(ident, dire=print):
     groupes = {}
     # tour de rond-point ou boucle : on ne pose pas deux fois la chaussée au même endroit
     deja = [any(i - j > 40 for j in voisins) for i, voisins in enumerate(arbre_route.query_ball_point(centre, 1.6))]
-    for i in range(m - 1):
-        if deja[i] and deja[i + 1]:
+    for i in range(mf - 1):
+        if deja[i // 2] and deja[(i + 2) // 2]:
             continue
-        x = (distance[i] + distance[i + 1]) / 2
+        x = (sf[i] + sf[i + 1]) / 2 - ELAN
         sorte = "neuf" if x > neuf else f"asphalte_{int(x // 48) % 3}"  # trois revêtements : la texture ne se répète pas
         if any(t["de"] <= x <= t["a"] for t in terres):
             sorte = "terre"
@@ -244,13 +269,13 @@ def generer(ident, dire=print):
             if abs(x - r) < 2:
                 sorte = f"bosse_{r}"
         for k in range(len(largeurs) - 1):
-            p0, p1 = k * m + i, (k + 1) * m + i
+            p0, p1 = k * mf + i, (k + 1) * mf + i
             groupes.setdefault(sorte, []).extend([(p0, p1, p0 + 1), (p1, p1 + 1, p0 + 1)])
     for sorte, tri in groupes.items():
         coords = uv
         if sorte.startswith("bosse"):
             debut = float(sorte.split("_")[1]) - 2
-            coords = np.c_[uv[:, 0], np.tile((distance - debut) / 4, len(largeurs))]
+            coords = np.c_[uv[:, 0], np.tile((sf - ELAN - debut) / 4, len(largeurs))]
         if sorte == "terre":
             image = tex.terre()
         else:
@@ -261,9 +286,11 @@ def generer(ident, dire=print):
 
     # points du terrain : serrés près de la route, espacés au loin
     lots = [q[arbre_route.query(q)[0] > demi - 0.1] for q in (bords[0], bords[-1])]
-    lots += [q[arbre_route.query(q)[0] > demi + 0.5]
-             for q in (centre - droite * (demi + 0.8), centre + droite * (demi + 0.8))]
-    for pas, dmin, dmax in ((2, demi + 1.8, 20), (5, 20, 60), (12, 60, marge_paysage)):
+    for ecart in PROFIL_FOSSE:  # des rangées de points le long de la route, sinon le fossé ne serait pas dessiné
+        for cote in (-1, 1):
+            q = (centre + droite * cote * (demi + ecart))[::2]
+            lots.append(q[arbre_route.query(q)[0] > demi + ecart - 0.1])
+    for pas, dmin, dmax in ((2, demi + 2.6, 20), (5, 20, 60), (12, 60, marge_paysage)):
         xs, ns = np.arange(box[0], box[2] + pas, pas), np.arange(box[1], box[3] + pas, pas)
         for q in quadrillage(xs, ns, arbre_route, dmax):
             q = np.minimum(q, box[2:])
@@ -288,7 +315,14 @@ def generer(ident, dire=print):
     pres = arbre_route.query(milieu)[0] < demi + 6
     bois = pres & (mns(milieu[:, 0], milieu[:, 1]) - mnt(milieu[:, 0], milieu[:, 1]) > 3)
     uvsol = (q - box[:2]) / 4
-    scene.maillage("1GRASS", pos, uvsol, tri[pres & ~bois], scene.materiau("herbe", tex.herbe(), ambient=0.28,
+    # le fond et les flancs du fossé : terre et feuilles, pour qu'il se voie
+    ecart, i_ = arbre_route.query(milieu)
+    fos = np.where(((milieu - centre[i_]) * droite[i_]).sum(1) > 0, fosses[1][i_], fosses[-1][i_])
+    creux = pres & (fos > 0.5) & (ecart > demi + PROFIL_FOSSE[0]) & (ecart < demi + PROFIL_FOSSE[-1])
+    scene.maillage("1GRASS", pos, uvsol, tri[creux], scene.materiau("fosse", tex.sous_bois(), ambient=0.2, diffuse=0.36),
+                   normales)
+    pres_, bois = pres & ~creux, bois & ~creux
+    scene.maillage("1GRASS", pos, uvsol, tri[pres_ & ~bois], scene.materiau("herbe", tex.herbe(), ambient=0.28,
                                                                           diffuse=0.45), normales)
     scene.maillage("1GRASS", pos, uvsol, tri[bois], scene.materiau("sous_bois", tex.sous_bois(), ambient=0.26, diffuse=0.45),
                    normales)
@@ -322,7 +356,7 @@ def generer(ident, dire=print):
     ambiance.poteaux(scene, monde, centre, d, droite, demi, couvert, sol)
     ambiance.rochers(scene, monde, centre, droite, demi, couvert, sol, arbre_route)
     ambiance.panneaux_virage(scene, monde, centre, d, droite, demi, couvert, sol, kappa, serre)
-    ambiance.marques_pneus(scene, monde, centre, droite, profil, devers, demi, couvert, kappa, serre)
+    ambiance.marques_pneus(scene, monde, centre, s, droite, profil, devers, demi, couvert, kappa, serre, etat)
     ambiance.bordures(scene, monde, centre, droite, profil, devers, demi, couvert, kappa, serre)
     ambiance.spectateurs(scene, monde, centre, s, d, droite, demi, couvert, sol, kappa, serre, ELAN, s[-1] - FREINAGE)
     ambiance.fleurs(scene, monde, centre, droite, demi, couvert, sol)

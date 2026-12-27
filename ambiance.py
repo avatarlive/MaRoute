@@ -225,14 +225,14 @@ def panneaux_virage(scene, monde, centre, d, droite, demi, couvert, sol, kappa, 
         vers_scene(scene, monde, "PANNEAU", lot, mat)
 
 
-def _ruban(scene, monde, prefixe, mat, centre, droite, profil, devers, demi, ids, lat, large, hauteur, v_par_m):
+def _ruban(scene, monde, prefixe, mat, centre, s, droite, profil, devers, demi, ids, lat, large, hauteur, v_par_m, etat):
     """Ruban posé sur la chaussée, large de `large`, centré à l'écart latéral `lat` (un par point de ids)."""
     m = len(ids)
     pos, uv = [], []
     for j, u in ((0, -0.5), (1, 0.5)):
         e = np.clip(lat + u * large, -demi + 0.15, demi - 0.15)
         q = centre[ids] + droite[ids] * e[:, None]
-        z = profil[ids] + devers[ids] * e + 0.04 * (1 - (e / demi) ** 2) + hauteur
+        z = profil[ids] + devers[ids] * e + 0.04 * (1 - (e / demi) ** 2) + hauteur + etat(s[ids], e / demi)
         pos.append(np.c_[q, z])
         uv.append(np.c_[np.full(m, float(j)), np.arange(m) * v_par_m])
     a = np.vstack(pos)
@@ -243,7 +243,7 @@ def _ruban(scene, monde, prefixe, mat, centre, droite, profil, devers, demi, ids
                    np.tile(np.array([0, 1, 0], "f4"), (len(a), 1)))
 
 
-def marques_pneus(scene, monde, centre, droite, profil, devers, demi, couvert, kappa, serre):
+def marques_pneus(scene, monde, centre, s, droite, profil, devers, demi, couvert, kappa, serre, etat):
     """Traînées de gomme dans les lacets : l'arc que prennent les voitures, de l'extérieur vers la corde."""
     groupe, nb = label((np.abs(kappa) > 1 / 20.0) & ~couvert)  # seulement les épingles : rayon de 20 m ou moins
     mat = scene.materiau("gomme", tex.traces_pneus(), "ksPerPixelAT", 1, 0.3, 0.4)
@@ -257,7 +257,7 @@ def marques_pneus(scene, monde, centre, droite, profil, devers, demi, couvert, k
         interieur = -1 if kappa[run].mean() > 0 else 1
         t = np.linspace(0, 1, len(ids))
         lat = interieur * demi * 0.3 * np.sin(np.pi * t) ** 2 - interieur * demi * 0.15
-        _ruban(scene, monde, "MARQUE", mat, centre, droite, profil, devers, demi, ids, lat, 2.0, 0.012, 1 / 4.0)
+        _ruban(scene, monde, "MARQUE", mat, centre, s, droite, profil, devers, demi, ids, lat, 2.0, 0.015, 1 / 4.0, etat)
 
 
 def bordures(scene, monde, centre, droite, profil, devers, demi, couvert, kappa, serre):
